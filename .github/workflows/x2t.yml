@@ -1,0 +1,31 @@
+name: build-x2t
+on:
+  workflow_dispatch:
+  push:
+    paths: ['patches/core/**', 'ci/**', '.github/workflows/x2t.yml']
+jobs:
+  x2t:
+    runs-on: windows-2022
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.29'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.15.2'
+          arch: win64_msvc2019_64
+          cache: true
+          setup-python: false
+      - name: build
+        shell: pwsh
+        run: ./ci/build_x2t.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x2t
+          path: |
+            C:/w/out/**
+          if-no-files-found: warn

@@ -1,0 +1,50 @@
+diff --git a/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.cpp b/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.cpp
+index 924f4dd..29abc58 100644
+--- a/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.cpp
++++ b/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.cpp
+@@ -2550,6 +2550,24 @@ void xlsx_drawing_context::serialize_bitmap_fill(std::wostream & stream, _drawin
+ 						if (fill.contrast)	CP_XML_ATTR(L"contrast", *fill.contrast * 1000);
+ 					}
+ 				}
++				if (!fill.transparentColor.empty())
++				{
++					CP_XML_NODE(L"a:clrChange")
++					{
++						CP_XML_NODE(L"a:clrFrom")
++						{
++							CP_XML_NODE(L"a:srgbClr") { CP_XML_ATTR(L"val", fill.transparentColor); }
++						}
++						CP_XML_NODE(L"a:clrTo")
++						{
++							CP_XML_NODE(L"a:srgbClr")
++							{
++								CP_XML_ATTR(L"val", fill.transparentColor);
++								CP_XML_NODE(L"a:alpha") { CP_XML_ATTR(L"val", 0); }
++							}
++						}
++					}
++				}
+ 				if (fill.biLevel)
+ 				{
+ 					CP_XML_NODE(L"a:biLevel")
+@@ -3073,7 +3091,7 @@ void xlsx_drawing_context::set_picture_biLevel(int val)
+ }
+ void xlsx_drawing_context::set_picture_transparent(int nColor, const std::wstring & sColor)
+ {
+-	//....
++	current_drawing_states->back()->fill.transparentColor = sColor;
+ }
+ void xlsx_drawing_context::set_shadow_enabled(bool val)
+ {
+diff --git a/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.h b/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.h
+index 189e6a4..2c862c2 100644
+--- a/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.h
++++ b/MsBinaryFile/XlsFile/Converter/xlsx_drawing_context.h
+@@ -297,6 +297,7 @@ public:
+ 		_CP_OPT(int)	brightness;
+ 		_CP_OPT(bool)	grayscale;
+ 		_CP_OPT(int)	biLevel;
++		std::wstring	transparentColor;
+ 
+ 		std::wstring	name;
+ 

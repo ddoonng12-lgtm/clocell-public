@@ -1,0 +1,18 @@
+LIBRARY HWPFile.dll
+EXPORTS
+    ??0CHWPFile@@QEAA@AEBV0@@Z
+    ??0CHWPFile@@QEAA@XZ
+    ??1CHWPFile@@QEAA@XZ
+    ??4CHWPFile@@QEAAAEAV0@AEBV0@@Z
+    ?Close@CHWPFile@@QEAAXXZ
+    ?ConvertToOOXML@CHWPFile@@QEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?ConvertToOOXML_Dir@CHWPFile@@QEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?IsEncrypted@CHWPFile@@QEBA_NXZ
+    ?IsHWPFormat@CHWPFile@@SA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?IsHWPMLFormat@CHWPFile@@SA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?IsHWPXFormat@CHWPFile@@SA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?IsWrongPassword@CHWPFile@@QEBA_NXZ
+    ?OpenHWP@CHWPFile@@QEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0@Z
+    ?OpenHWPML@CHWPFile@@QEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?OpenHWPX@CHWPFile@@QEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0@Z
+    ?SetTempDirectory@CHWPFile@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z

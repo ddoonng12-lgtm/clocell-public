@@ -1,0 +1,22 @@
+LIBRARY OFDFile.dll
+EXPORTS
+    ??0COFDFile@@QEAA@AEBV0@@Z
+    ??0COFDFile@@QEAA@PEAVIApplicationFonts@NSFonts@@@Z
+    ??1COFDFile@@UEAA@XZ
+    ??4COFDFile@@QEAAAEAV0@AEBV0@@Z
+    ??_7COFDFile@@6B@
+    ?Close@COFDFile@@UEAAXXZ
+    ?ConvertToPdf@COFDFile@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?DrawPageOnRenderer@COFDFile@@UEAAXPEAVIRenderer@@HPEA_NPEAUCOfficeDrawingPageParams@@@Z
+    ?GetFonts@COFDFile@@UEAAPEAVIApplicationFonts@NSFonts@@XZ
+    ?GetInfo@COFDFile@@UEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
+    ?GetLinks@COFDFile@@UEAAPEAEH@Z
+    ?GetPageInfo@COFDFile@@UEAAXHPEAN000@Z
+    ?GetPagesCount@COFDFile@@UEAAHXZ
+    ?GetStructure@COFDFile@@UEAAPEAEXZ
+    ?GetTempDirectory@COFDFile@@UEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
+    ?GetType@COFDFile@@UEAA?AW4OfficeDrawingFileType@@XZ
+    ?LoadFromFile@COFDFile@@UEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEB_W1@Z
+    ?LoadFromMemory@COFDFile@@UEAA_NPEAEKAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@PEB_W2@Z
+    ?SetPainter@COFDFile@@UEAAXPEAVIOfficeDrawingFilePainter@@@Z
+    ?SetTempDirectory@COFDFile@@UEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z

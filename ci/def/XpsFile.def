@@ -1,0 +1,21 @@
+LIBRARY XpsFile.dll
+EXPORTS
+    ??0CXpsFile@@QEAA@AEBV0@@Z
+    ??0CXpsFile@@QEAA@PEAVIApplicationFonts@NSFonts@@@Z
+    ??1CXpsFile@@UEAA@XZ
+    ??4CXpsFile@@QEAAAEAV0@AEBV0@@Z
+    ??_7CXpsFile@@6B@
+    ?Close@CXpsFile@@UEAAXXZ
+    ?ConvertToPdf@CXpsFile@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?DrawPageOnRenderer@CXpsFile@@UEAAXPEAVIRenderer@@HPEA_NPEAUCOfficeDrawingPageParams@@@Z
+    ?GetFonts@CXpsFile@@UEAAPEAVIApplicationFonts@NSFonts@@XZ
+    ?GetInfo@CXpsFile@@UEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
+    ?GetLinks@CXpsFile@@UEAAPEAEH@Z
+    ?GetPageInfo@CXpsFile@@UEAAXHPEAN000@Z
+    ?GetPagesCount@CXpsFile@@UEAAHXZ
+    ?GetStructure@CXpsFile@@UEAAPEAEXZ
+    ?GetTempDirectory@CXpsFile@@UEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
+    ?GetType@CXpsFile@@UEAA?AW4OfficeDrawingFileType@@XZ
+    ?LoadFromFile@CXpsFile@@UEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEB_W1@Z
+    ?LoadFromMemory@CXpsFile@@UEAA_NPEAEKAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@PEB_W2@Z
+    ?SetTempDirectory@CXpsFile@@UEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z

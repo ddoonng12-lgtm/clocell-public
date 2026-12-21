@@ -1,0 +1,9 @@
+LIBRARY Fb2File.dll
+EXPORTS
+    ??0CFb2File@@QEAA@XZ
+    ??1CFb2File@@QEAA@XZ
+    ??4CFb2File@@QEAAAEAV0@AEBV0@@Z
+    ?FromHtml@CFb2File@@QEAAJAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@00@Z
+    ?IsFb2File@CFb2File@@QEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?Open@CFb2File@@QEAAJAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEAUCFb2Params@@@Z
+    ?SetTmpDirectory@CFb2File@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z

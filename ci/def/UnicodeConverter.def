@@ -1,0 +1,13 @@
+LIBRARY UnicodeConverter.dll
+EXPORTS
+    ??0CUnicodeConverter@NSUnicodeConverter@@QEAA@XZ
+    ??1CUnicodeConverter@NSUnicodeConverter@@QEAA@XZ
+    ??4CUnicodeConverter@NSUnicodeConverter@@QEAAAEAV01@AEBV01@@Z
+    ?SASLprepToUtf8@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@4@@Z
+    ?fromUnicode@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@4@PEBD@Z
+    ?fromUnicode@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@PEB_WAEBIPEBD@Z
+    ?setIcuDataPath@CUnicodeConverter@NSUnicodeConverter@@SAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?toUnicode@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@4@H_N@Z
+    ?toUnicode@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@4@PEBD_N@Z
+    ?toUnicode@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@PEBDAEBI0_N@Z
+    ?toUnicode@CUnicodeConverter@NSUnicodeConverter@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@PEBDAEBIH_N@Z

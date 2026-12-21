@@ -1,0 +1,17 @@
+LIBRARY HtmlFile2.dll
+EXPORTS
+    ??0CHtmlFile2@@QEAA@XZ
+    ??1CHtmlFile2@@QEAA@XZ
+    ??4CHtmlFile2@@QEAAAEAV0@AEBV0@@Z
+    ?ConvertHTML2Markdown@CHtmlFile2@@QEAAJAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEAUTMarkdownParameters@HTML@@@Z
+    ?ConvertHTML2Markdown@CHtmlFile2@@QEAAJAEBV?$vector@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@V?$allocator@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@2@@std@@AEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@3@PEAUTMarkdownParameters@HTML@@@Z
+    ?ConvertHTML2OOXML@CHtmlFile2@@QEAAJAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEAUTHTMLParameters@HTML@@@Z
+    ?ConvertHTML2OOXML@CHtmlFile2@@QEAAJAEBV?$vector@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@V?$allocator@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@2@@std@@AEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@3@PEAUTHTMLParameters@HTML@@@Z
+    ?ConvertMHT2Markdown@CHtmlFile2@@QEAAJAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEAUTMarkdownParameters@HTML@@@Z
+    ?ConvertMHT2Markdown@CHtmlFile2@@QEAAJAEBV?$vector@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@V?$allocator@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@2@@std@@AEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@3@PEAUTMarkdownParameters@HTML@@@Z
+    ?ConvertMHT2OOXML@CHtmlFile2@@QEAAJAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEAUTHTMLParameters@HTML@@@Z
+    ?ConvertMHT2OOXML@CHtmlFile2@@QEAAJAEBV?$vector@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@V?$allocator@V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@2@@std@@AEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@3@PEAUTHTMLParameters@HTML@@@Z
+    ?ConvertMdFileToHtml@Md@@YA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0@Z
+    ?ConvertMdStringToHtml@Md@@YA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEBV23@@Z
+    ?SetCoreDirectory@CHtmlFile2@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?SetTempDirectory@CHtmlFile2@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z

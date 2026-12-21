@@ -1,0 +1,18 @@
+LIBRARY StarMathConverter.dll
+EXPORTS
+    ??0CStarMathConverter@StarMath@@QEAA@XZ
+    ??0TFormulaSize@StarMath@@QEAA@AEBI0@Z
+    ??0TFormulaSize@StarMath@@QEAA@XZ
+    ??1CStarMathConverter@StarMath@@QEAA@XZ
+    ??4CStarMathConverter@StarMath@@QEAAAEAV01@AEBV01@@Z
+    ??4TFormulaSize@StarMath@@QEAAAEAU01@$$QEAU01@@Z
+    ??4TFormulaSize@StarMath@@QEAAAEAU01@AEBU01@@Z
+    ?ConvertEQNToOOXml@CStarMathConverter@StarMath@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@AEBV34@@Z
+    ?ConvertStarMathToOOXml@CStarMathConverter@StarMath@@QEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@AEBV34@AEBI@Z
+    ?GetFormulaSize@CStarMathConverter@StarMath@@QEAA?AV?$queue@UTFormulaSize@StarMath@@V?$deque@UTFormulaSize@StarMath@@V?$allocator@UTFormulaSize@StarMath@@@std@@@std@@@std@@XZ
+    ?SetBaseAlignment@CStarMathConverter@StarMath@@QEAAXAEBI@Z
+    ?SetBaseBold@CStarMathConverter@StarMath@@QEAAX_N@Z
+    ?SetBaseFont@CStarMathConverter@StarMath@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?SetBaseItalic@CStarMathConverter@StarMath@@QEAAX_N@Z
+    ?SetBaseSize@CStarMathConverter@StarMath@@QEAAXAEBI@Z
+    ?Zeroing@TFormulaSize@StarMath@@QEAAXXZ

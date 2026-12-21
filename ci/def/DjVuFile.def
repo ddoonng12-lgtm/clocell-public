@@ -1,0 +1,22 @@
+LIBRARY DjVuFile.dll
+EXPORTS
+    ??0CDjVuFile@@QEAA@AEBV0@@Z
+    ??0CDjVuFile@@QEAA@PEAVIApplicationFonts@NSFonts@@@Z
+    ??1CDjVuFile@@UEAA@XZ
+    ??4CDjVuFile@@QEAAAEAV0@AEBV0@@Z
+    ??_7CDjVuFile@@6B@
+    ?Close@CDjVuFile@@UEAAXXZ
+    ?ConvertToPdf@CDjVuFile@@QEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
+    ?ConvertToPixels@CDjVuFile@@UEAAPEAEHHH_NPEAVIFontManager@NSFonts@@H0H@Z
+    ?DrawPageOnRenderer@CDjVuFile@@UEAAXPEAVIRenderer@@HPEA_NPEAUCOfficeDrawingPageParams@@@Z
+    ?GetFonts@CDjVuFile@@UEAAPEAVIApplicationFonts@NSFonts@@XZ
+    ?GetInfo@CDjVuFile@@UEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
+    ?GetLinks@CDjVuFile@@UEAAPEAEH@Z
+    ?GetPageInfo@CDjVuFile@@UEAAXHPEAN000@Z
+    ?GetPagesCount@CDjVuFile@@UEAAHXZ
+    ?GetStructure@CDjVuFile@@UEAAPEAEXZ
+    ?GetTempDirectory@CDjVuFile@@UEAA?AV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@XZ
+    ?GetType@CDjVuFile@@UEAA?AW4OfficeDrawingFileType@@XZ
+    ?LoadFromFile@CDjVuFile@@UEAA_NAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@0PEB_W1@Z
+    ?LoadFromMemory@CDjVuFile@@UEAA_NPEAEKAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@PEB_W2@Z
+    ?SetTempDirectory@CDjVuFile@@UEAAXAEBV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@@Z
