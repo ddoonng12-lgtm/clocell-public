@@ -23,7 +23,9 @@ static class ClocellX2t
 
     static void Log(string s)
     {
-        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "clocell_x2t.log"), DateTime.Now.ToString("s") + " " + s + "\r\n"); } catch { }
+        string line = DateTime.Now.ToString("s") + " " + s + "\r\n";
+        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "clocell_x2t.log"), line); } catch { }
+        try { File.AppendAllText(Path.Combine(Dir, "clocell_x2t.log"), line); } catch { }
     }
 
     static string Quote(string a) { return "\"" + a + "\""; }
@@ -75,13 +77,19 @@ static class ClocellX2t
                     if (r == 0) return 0;
                 }
 
+                var sw = Stopwatch.StartNew();
                 int rc = RunCore(Quote(args[0]));
+                Log("x2t fmt=" + fmt + " rc=" + rc + " " + sw.ElapsedMilliseconds + "ms from=" + Path.GetFileName(from));
 
                 if (rc == 0 && to != null && (fmt == "8194" || fmt == "8192"))
                 {
                     string ext = Path.GetExtension(from).ToLowerInvariant();
                     if (ext == ".xls" || ext == ".xlsx" || ext == ".xlsm" || ext == ".xltx" || ext == ".xlt" || ext == ".ods" || ext == ".xlsb")
+                    {
+                        sw.Restart();
                         ShrinkMedia(Path.Combine(Path.GetDirectoryName(to), "media"));
+                        Log("shrink " + sw.ElapsedMilliseconds + "ms");
+                    }
                 }
                 return rc;
             }
@@ -171,12 +179,12 @@ static class ClocellX2t
     {
         if (!Directory.Exists(dir)) return;
         int n = 0;
-        foreach (var f in Directory.GetFiles(dir))
+        System.Threading.Tasks.Parallel.ForEach(Directory.GetFiles(dir), new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount) }, f =>
         {
             string ext = Path.GetExtension(f).ToLowerInvariant();
-            if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".bmp") continue;
-            try { if (ShrinkOne(f, ext)) n++; } catch (Exception e) { Log("shrink skip " + Path.GetFileName(f) + ": " + e.Message); }
-        }
+            if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".bmp") return;
+            try { if (ShrinkOne(f, ext)) Interlocked.Increment(ref n); } catch (Exception e) { Log("shrink skip " + Path.GetFileName(f) + ": " + e.Message); }
+        });
         if (n > 0) Log("shrunk " + n + " images in " + dir);
     }
 
