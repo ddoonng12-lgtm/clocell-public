@@ -1,0 +1,31 @@
+name: publish-x2t
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: build-x2t run id
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: x2t
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: out
+      - name: push to x2t-bin branch
+        run: |
+          ls -la out
+          cd out
+          git init -q -b x2t-bin
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "run ${{ inputs.run_id }}" > RUN.txt
+          git add -A
+          git commit -qm "x2t.exe from run ${{ inputs.run_id }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" x2t-bin
