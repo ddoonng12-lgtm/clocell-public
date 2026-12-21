@@ -1,0 +1,100 @@
+diff --git a/MsBinaryFile/XlsFile/Format/Binary/CFRecord.cpp b/MsBinaryFile/XlsFile/Format/Binary/CFRecord.cpp
+index 7a4ebfa..5f9b6f4 100644
+--- a/MsBinaryFile/XlsFile/Format/Binary/CFRecord.cpp
++++ b/MsBinaryFile/XlsFile/Format/Binary/CFRecord.cpp
+@@ -63,7 +63,7 @@ CFRecord::CFRecord(CFStreamPtr stream, GlobalWorkbookInfoPtr global_info)
+ 		size_ = streamSize - stream->getStreamPointer();
+ 		type_id_ = -1;
+ 	}
+-	data_ = new char[size_];
++	data_ = new char[size_]; clc_cap_ptr_ = 0;
+ 	
+ 	unsigned long rec_data_pos = stream->getStreamPointer();
+ 
+@@ -137,7 +137,7 @@ CFRecord::CFRecord(NSFile::CFileBinary &file, GlobalWorkbookInfoPtr global_info)
+ 		if (file.GetFilePosition() + size_short < file.GetFileSize())
+ 		{
+ 			size_ = size_short;
+-			data_ = new char[size_];
++			data_ = new char[size_]; clc_cap_ptr_ = 0;
+ 			
+ 			file.ReadFile((BYTE*)data_, size_, size_read);
+ 		}
+@@ -192,7 +192,7 @@ CFRecord::CFRecord(NSBinPptxRW::CBinaryFileReader &reader, GlobalWorkbookInfoPtr
+     if (reader.GetPos() + lenght + size_< reader.GetSize())
+     {
+         size_ = size;
+-        data_ = new char[size_];
++        data_ = new char[size_]; clc_cap_ptr_ = 0;
+ 
+         reader.GetArray(reinterpret_cast<BYTE*>(data_), size_);
+     }
+@@ -215,7 +215,7 @@ CFRecord::~CFRecord()
+ 	{
+ 		delete[] data_;
+ 	}
+-	data_ = NULL;
++	data_ = NULL; clc_cap_ptr_ = 0;
+ }
+ bool CFRecord::isBOF()
+ {
+@@ -292,25 +292,32 @@ void CFRecord::appendRawData(CFRecordPtr where_from)
+ 
+ void CFRecord::appendRawData(const char* raw_data, const size_t size)
+ {
+-	char* data_new = new char[size_ + size];
++	// clocell: grow geometrically (was O(n^2) for big MsoDrawingGroup chains, e.g. photo-heavy xls)
++	if (!raw_data || size == 0) return;
++	if (data_ && clc_cap_ptr_ == data_ && clc_cap_ >= size_ + size)
++	{
++		memcpy(data_ + size_, raw_data, size);
++		size_ += size;
++		return;
++	}
++	size_t new_cap = (size_ + size) * 2;
++	char* data_new = new char[new_cap];
+ 
+ 	if (data_ && size_ > 0)
+ 	{
+ 		memcpy(data_new, data_, size_);
+ 	}
+-	if (raw_data && size > 0)
+-	{
+-		memcpy(data_new + size_, raw_data, size);
+-	}
++	memcpy(data_new + size_, raw_data, size);
+ 	size_ += size;
+ 	std::swap(data_, data_new);
++	clc_cap_ptr_ = data_;
++	clc_cap_ = new_cap;
+ 
+ 	if (data_new)
+ 	{
+ 		delete[] data_new;
+ 		data_new = NULL;
+ 	}
+-
+ }
+ 
+ void CFRecord::appendRawDataToStatic(const unsigned char *raw_data, const size_t size)
+@@ -386,6 +393,7 @@ void CFRecord::insertDataFromRecordToBeginning(CFRecordPtr where_from)
+ 	memcpy(data_new + src_size, data_, size_);
+ 	size_ += src_size;
+ 	std::swap(data_, data_new);
++	clc_cap_ptr_ = 0;
+ 	delete[] data_new;
+ }
+ 
+diff --git a/MsBinaryFile/XlsFile/Format/Binary/CFRecord.h b/MsBinaryFile/XlsFile/Format/Binary/CFRecord.h
+index f2c5611..99caff9 100644
+--- a/MsBinaryFile/XlsFile/Format/Binary/CFRecord.h
++++ b/MsBinaryFile/XlsFile/Format/Binary/CFRecord.h
+@@ -182,6 +182,8 @@ private:
+ 	CFRecordType::TypeId type_id_ = 0;
+ 	size_t size_ = 0;
+ 	char*  data_ = 0;
++	char*  clc_cap_ptr_ = 0;
++	size_t clc_cap_ = 0;
+ 	BYTE   sizeOfRecordTypeRecordLength = 0; //size of RecordType and RecordLength
+ 	size_t rdPtr = 0;
+ 	static char intData[MAX_RECORD_SIZE_XLSB];

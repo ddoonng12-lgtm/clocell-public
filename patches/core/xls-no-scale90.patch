@@ -1,0 +1,16 @@
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp
+index 7b0c729..c409611 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp
+@@ -276,10 +276,7 @@ int PAGESETUP::serialize(std::wostream & stream)
+ 
+ 		if (setup)
+ 		{
+-			if (setup->iFitHeight > 0 && setup->iFitWidth == 1 && setup->iScale == 100)
+-			{
+-				setup->iScale = 90;
+-			}
++			// clocell: removed hack that forced scale=90 for (almost) every xls (iFitWidth/iFitHeight default to 1)
+ 
+ 			if (false == setup->fNoPls)
+ 			{	

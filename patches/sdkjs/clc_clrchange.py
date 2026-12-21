@@ -17,7 +17,7 @@ function clcClrChangeCanvas(fill, imageData) {
 		if (!w || !h) return null;
 		var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
 		var ctx = cv.getContext('2d'); ctx.drawImage(img, 0, 0, w, h);
-		var id = ctx.getImageData(0, 0, w, h), d = id.data, T = 10;
+		var id = ctx.getImageData(0, 0, w, h), d = id.data, T = 30;
 		for (var k = 0, n = d.length; k < n; k += 4) {
 			if (Math.abs(d[k] - c.R) <= T && Math.abs(d[k + 1] - c.G) <= T && Math.abs(d[k + 2] - c.B) <= T) d[k + 3] = 0;
 		}

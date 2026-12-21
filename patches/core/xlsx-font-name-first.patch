@@ -1,0 +1,16 @@
+diff --git a/OOXML/Binary/Document/DocWrapper/FontProcessor.cpp b/OOXML/Binary/Document/DocWrapper/FontProcessor.cpp
+index abe31eb..8118226 100644
+--- a/OOXML/Binary/Document/DocWrapper/FontProcessor.cpp
++++ b/OOXML/Binary/Document/DocWrapper/FontProcessor.cpp
+@@ -94,7 +94,10 @@ namespace DocWrapper {
+ 	{
+         NSFonts::CFontSelectFormat oFontSelectFormat;
+         std::wstring sFontName;
+-		if(NULL != pTheme && oScheme.IsInit() && oScheme->m_oFontScheme.IsInit())
++		// clocell: use the font name written in the file first (Korean Excel writes 맑은 고딕 for the minor/본문 font)
++		if(oRFont.IsInit() && oRFont->m_sVal.IsInit())
++			sFontName = oRFont->ToString2();
++		if(sFontName.empty() && NULL != pTheme && oScheme.IsInit() && oScheme->m_oFontScheme.IsInit())
+ 		{
+ 	//get font from theme
+ 			const SimpleTypes::Spreadsheet::EFontScheme eFontScheme = oScheme->m_oFontScheme->GetValue();
