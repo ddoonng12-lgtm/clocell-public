@@ -1,0 +1,24 @@
+{
+  "name": "Claude",
+  "nameLocale": { "ko": "클로드" },
+  "guid": "asc.{5DB28741-0779-4F6F-A216-D25364447B17}",
+  "version": "1.010",
+  "minVersion": "8.0.0",
+  "baseUrl": "",
+  "variations": [
+    {
+      "description": "Clocell Claude panel",
+      "descriptionLocale": { "ko": "클로셀 클로드 창" },
+      "url": "index.html",
+      "icons": ["resources/icon.png", "resources/icon@2x.png"],
+      "isViewer": false,
+      "EditorsSupport": ["cell"],
+      "type": "panelRight",
+      "initDataType": "none",
+      "initData": "",
+      "isUpdateOleOnResize": false,
+      "buttons": [],
+      "size": [380, 600]
+    }
+  ]
+}

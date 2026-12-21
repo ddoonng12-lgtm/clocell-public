@@ -1,0 +1,407 @@
+diff --git a/common/loginpage/src/routes/home/components/ExcelHome.jsx b/common/loginpage/src/routes/home/components/ExcelHome.jsx
+new file mode 100644
+index 0000000..6fbe5c1
+--- /dev/null
++++ b/common/loginpage/src/routes/home/components/ExcelHome.jsx
+@@ -0,0 +1,106 @@
++// Clocell: 엑셀 시작 화면과 같은 구성 (안녕하세요 / 새로 만들기 / 최근 항목·즐겨찾기)
++import { For, Show, createSignal } from "solid-js";
++import { useNavigate } from "@solidjs/router";
++import { createDocument, openRecentFile } from "@/sdk";
++import { usePngIcons } from "@/services/display";
++import "./ExcelHome.styles.css";
++
++function BlankSheet() {
++  return (
++    <svg class="xl-blank" viewBox="0 0 120 92" aria-hidden="true">
++      <rect x="0.5" y="0.5" width="119" height="91" fill="#fff" stroke="#d6d6d6" />
++      <rect x="0.5" y="0.5" width="119" height="9" fill="#f3f3f3" stroke="#d6d6d6" />
++      <rect x="0.5" y="0.5" width="12" height="91" fill="#f3f3f3" stroke="#d6d6d6" />
++      <For each={[1, 2, 3, 4, 5, 6, 7, 8]}>{(i) => <line x1="12.5" x2="119.5" y1={9.5 + i * 10.25} y2={9.5 + i * 10.25} stroke="#e6e6e6" />}</For>
++      <For each={[1, 2]}>{(i) => <line y1="9.5" y2="91.5" x1={12.5 + i * 36} x2={12.5 + i * 36} stroke="#e6e6e6" />}</For>
++      <text x="29" y="7.5" font-size="6" fill="#555" text-anchor="middle">A</text>
++      <text x="66" y="7.5" font-size="6" fill="#555" text-anchor="middle">B</text>
++      <text x="102" y="7.5" font-size="6" fill="#555" text-anchor="middle">C</text>
++      <For each={[1, 2, 3, 4, 5, 6, 7, 8]}>{(i) => <text x="6.5" y={8 + i * 10.25} font-size="5.5" fill="#555" text-anchor="middle">{i}</text>}</For>
++      <rect x="12.5" y="9.5" width="36" height="10.25" fill="none" stroke="#D97757" stroke-width="1.6" />
++    </svg>
++  );
++}
++
++function FileIcon(props) {
++  return (
++    <Show when={usePngIcons()} fallback={<svg class="xl-file-ico icon"><use href={`#${props.format}`} /></svg>}>
++      <i class={`doc-format ${props.format}`} />
++    </Show>
++  );
++}
++
++function prettyPath(dir) {
++  if (!dir) return "";
++  let d = String(dir).replace(/\//g, "\\").replace(/\\+$/, "");
++  d = d.replace(/^[A-Za-z]:\\Users\\[^\\]+\\Desktop/i, "바탕 화면")
++       .replace(/^[A-Za-z]:\\Users\\[^\\]+\\Documents/i, "문서")
++       .replace(/^[A-Za-z]:\\Users\\[^\\]+\\Downloads/i, "다운로드");
++  return d.split("\\").filter(Boolean).join(" » ");
++}
++
++export function ExcelHome(props) {
++  const navigate = useNavigate();
++  const [open, setOpen] = createSignal(true);
++  const [tab, setTab] = createSignal("recent");
++  const list = () => {
++    const all = props.recents || [];
++    return tab() === "pinned" ? all.filter((r) => r.pinned) : all;
++  };
++
++  return (
++    <div class="xl-home">
++      <h1 class="xl-hello">안녕하세요.</h1>
++
++      <button class="xl-section-toggle" onClick={() => setOpen(!open())}>
++        <span class="xl-caret" classList={{ closed: !open() }}>⌄</span>
++        <span>새로 만들기</span>
++      </button>
++      <Show when={open()}>
++        <div class="xl-new-row">
++          <div class="xl-tile selected" onClick={() => createDocument("cell")} title="새 통합 문서">
++            <div class="xl-thumb"><BlankSheet /></div>
++            <div class="xl-tile-title">새 통합 문서</div>
++          </div>
++        </div>
++        <div class="xl-more">
++          <a onClick={() => navigate("/templates")}>추가 서식 파일 →</a>
++        </div>
++      </Show>
++
++      <div class="xl-tabs">
++        <button classList={{ active: tab() === "recent" }} onClick={() => setTab("recent")}>최근 항목</button>
++        <button classList={{ active: tab() === "pinned" }} onClick={() => setTab("pinned")}>즐겨찾기</button>
++      </div>
++
++      <div class="xl-list">
++        <div class="xl-list-head">
++          <div class="xl-col-ico"><svg viewBox="0 0 16 16"><path d="M4 1.5h5l3 3v10H4z" fill="none" stroke="#777" /></svg></div>
++          <div class="xl-col-name">이름</div>
++          <div class="xl-col-date">수정한 날짜</div>
++        </div>
++        <Show when={list().length} fallback={<div class="xl-empty">{tab() === "pinned" ? "즐겨찾기한 통합 문서가 없습니다. 최근 항목에서 핀을 눌러 추가하세요." : "최근에 연 통합 문서가 없습니다."}</div>}>
++          <For each={list()}>
++            {(m) => (
++              <div class="xl-row" classList={{ lost: m.exist === false }} onClick={() => openRecentFile(m)} onContextMenu={(e) => { e.preventDefault(); props.onTogglePin && props.onTogglePin(m.fileid); }} title={m.fullName}>
++                <div class="xl-col-ico"><FileIcon format={m.format} /></div>
++                <div class="xl-col-name">
++                  <div class="xl-name">{m.name}{m.ext}</div>
++                  <div class="xl-path">{prettyPath(m.descr)}</div>
++                </div>
++                <div class="xl-col-date">{m.dateLabel}</div>
++                <button class="xl-pin" classList={{ on: m.pinned }} title={m.pinned ? "즐겨찾기에서 제거" : "즐겨찾기에 추가"}
++                  onClick={(e) => { e.stopPropagation(); props.onTogglePin && props.onTogglePin(m.fileid); }}>
++                  <svg viewBox="0 0 16 16"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z" /></svg>
++                </button>
++              </div>
++            )}
++          </For>
++        </Show>
++      </div>
++      <div class="xl-more">
++        <a onClick={() => navigate("/open")}>추가 통합 문서 →</a>
++      </div>
++    </div>
++  );
++}
+diff --git a/common/loginpage/src/routes/home/components/ExcelHome.styles.css b/common/loginpage/src/routes/home/components/ExcelHome.styles.css
+new file mode 100644
+index 0000000..5d3c091
+--- /dev/null
++++ b/common/loginpage/src/routes/home/components/ExcelHome.styles.css
+@@ -0,0 +1,187 @@
++.xl-home {
++  max-width: 1180px;
++  width: 100%;
++  margin: 0 auto;
++  padding: 18px 48px 32px;
++  color: #262626;
++  font-family: "Segoe UI", "Malgun Gothic", "맑은 고딕", sans-serif;
++}
++.xl-hello {
++  font-size: 22px;
++  font-weight: 600;
++  margin: 0 0 18px;
++}
++.xl-section-toggle {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  background: none;
++  border: 0;
++  padding: 0;
++  font: inherit;
++  font-size: 19px;
++  font-weight: 600;
++  color: inherit;
++  cursor: pointer;
++}
++.xl-caret {
++  display: inline-block;
++  font-size: 14px;
++  transform: translateY(-3px);
++  transition: transform 0.15s;
++}
++.xl-caret.closed {
++  transform: rotate(-90deg);
++}
++.xl-new-row {
++  display: flex;
++  gap: 22px;
++  margin-top: 16px;
++  padding-bottom: 12px;
++  border-bottom: 1px solid #e1e1e1;
++}
++.xl-tile {
++  width: 180px;
++  padding: 12px 14px 10px;
++  border: 1px solid transparent;
++  border-radius: 4px;
++  cursor: pointer;
++  text-align: center;
++}
++.xl-tile:hover {
++  background: #f0f0f0;
++}
++.xl-tile.selected {
++  border: 2px solid #2b2a27;
++}
++.xl-thumb {
++  height: 94px;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++}
++.xl-blank {
++  width: 120px;
++  height: 92px;
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
++}
++.xl-tile-title {
++  margin-top: 10px;
++  font-size: 13px;
++}
++.xl-more {
++  text-align: right;
++  margin: 10px 0 0;
++}
++.xl-more a {
++  color: #b85f42;
++  font-size: 13px;
++  font-weight: 600;
++  cursor: pointer;
++}
++.xl-more a:hover {
++  text-decoration: underline;
++}
++.xl-tabs {
++  display: flex;
++  gap: 26px;
++  margin-top: 34px;
++}
++.xl-tabs button {
++  background: none;
++  border: 0;
++  padding: 0 0 4px;
++  font: inherit;
++  font-size: 15px;
++  color: #444;
++  cursor: pointer;
++  border-bottom: 2px solid transparent;
++}
++.xl-tabs button.active {
++  color: #262626;
++  border-bottom-color: #d97757;
++}
++.xl-list {
++  margin-top: 18px;
++}
++.xl-list-head,
++.xl-row {
++  display: grid;
++  grid-template-columns: 44px 1fr 180px 34px;
++  align-items: center;
++}
++.xl-list-head {
++  height: 34px;
++  font-size: 13px;
++  color: #555;
++  border-bottom: 1px solid #e1e1e1;
++}
++.xl-list-head svg {
++  width: 16px;
++  height: 16px;
++  margin-left: 14px;
++}
++.xl-row {
++  min-height: 55px;
++  border-bottom: 1px solid #e1e1e1;
++  cursor: pointer;
++}
++.xl-row:hover {
++  background: #f3f2ef;
++}
++.xl-row.lost {
++  opacity: 0.5;
++}
++.xl-file-ico {
++  width: 30px;
++  height: 30px;
++  margin-left: 6px;
++}
++.xl-name {
++  font-size: 14px;
++  color: #262626;
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++.xl-path {
++  font-size: 12px;
++  color: #666;
++  margin-top: 2px;
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++.xl-col-date {
++  font-size: 13px;
++  color: #444;
++}
++.xl-pin {
++  background: none;
++  border: 0;
++  padding: 4px;
++  cursor: pointer;
++  visibility: hidden;
++}
++.xl-row:hover .xl-pin,
++.xl-pin.on {
++  visibility: visible;
++}
++.xl-pin svg {
++  width: 16px;
++  height: 16px;
++  fill: none;
++  stroke: #888;
++}
++.xl-pin.on svg {
++  fill: #d97757;
++  stroke: #d97757;
++}
++.xl-empty {
++  padding: 28px 8px;
++  color: #777;
++  font-size: 13px;
++}
++.theme-type-dark .xl-home {
++  color: #eee;
++}
+diff --git a/common/loginpage/src/routes/home/index.jsx b/common/loginpage/src/routes/home/index.jsx
+index ecc4c63..c5cfc98 100644
+--- a/common/loginpage/src/routes/home/index.jsx
++++ b/common/loginpage/src/routes/home/index.jsx
+@@ -18,6 +18,7 @@ import { listRecents,
+ import { DocTypeGrid } from "./components/DocTypeGrid.jsx";
+ import { RecentList } from "./components/RecentList.jsx";
+ import { RecoverList } from "./components/RecoverList.jsx";
++import { ExcelHome } from "./components/ExcelHome.jsx";
+ import { FileDropZone } from "./components/FileDropZone.jsx";
+ import { aichat, openFullAIPanel, openSidePanel } from "@/stores/aichat.js";
+ import { command } from "@/sdk/bridge.js";
+@@ -205,36 +206,12 @@ export default function Index() {
+ 
+   return (
+     <div class="home-page">
+-      <div class="cnt-title">
+-        <h1>{t("actCreateNew")}</h1>
+-      </div>
+-
+-      <section class="new-doc-section">
+-        <DocTypeGrid />
+-      </section>
+-
+-      <Show when={loaded() && !hasFiles()}>
+-        <section class="file-drop-section">
+-          <FileDropZone />
++      <Show when={hasRecovers()}>
++        <section class="file-list-section" style={{ "flex": "0 0 auto", "min-height": "0" }}>
++          <RecoverList recovers={recovers()} onOpen={openRecover} onRemove={removeRecoverItem} onClear={clearAllRecovers} />
+         </section>
+       </Show>
+-
+-      <section class="file-list-section">
+-        <RecoverList
+-          recovers={recovers()}
+-          onOpen={openRecover}
+-          onRemove={removeRecoverItem}
+-          onClear={clearAllRecovers}
+-        />
+-        <RecentList
+-          recents={visibleRecents()}
+-          heading={hasRecovers() ? t("listRecentFileTitle", "Recents") : undefined}
+-          onTogglePin={togglePin}
+-          onRemove={markFileRemoved}
+-          onClear={clearAll}
+-          onAddToChat={addToChat}
+-        />
+-      </section>
++      <ExcelHome recents={recents} onTogglePin={togglePin} />
+     </div>
+   );
+ }
+diff --git a/common/loginpage/src/shell/Sidebar.jsx b/common/loginpage/src/shell/Sidebar.jsx
+index 60f51ab..95868ba 100644
+--- a/common/loginpage/src/shell/Sidebar.jsx
++++ b/common/loginpage/src/shell/Sidebar.jsx
+@@ -6,6 +6,7 @@ import { openAbout, aboutVisible, addonInfo } from "@/services/about";
+ import { appliedUseAi } from "@/services/settings-sync";
+ import { MenuItem } from "./MenuItem.jsx";
+ import { command } from "@/sdk/bridge.js";
++import { createDocument } from "@/sdk";
+ import { aichat, closeSidePanel, openFullAIPanel } from "@/stores/aichat.js";
+ import "./Sidebar.styles.css";
+ // import { sendPluginVisibility } from "@/services/ai-panel.js";
+@@ -54,30 +55,13 @@ export default function Sidebar() {
+   };
+ 
+   return (
+-    <nav class="tool-menu">
+-      <Show when={appliedUseAi()}>
+-        <MenuItem href="/aichat" onClick={clickAiChat} icon="#aichat" label={t("actAiChat")} />
+-        <li class="menu-item separator" />
+-      </Show>
+-      <MenuItem href="/" icon="#home" label={t("actHome")} end />
+-      <MenuItem href="/open" icon="#folder" label={t("actOpenLocal")} />
+-      <MenuItem action="templates" href="/templates" icon="#templates" label={t("actTemplates")} />
+-      <MenuItem action="clouds" href="/clouds" icon="#cloud" label={t("actClouds")} />
+-      <Show when={appliedUseAi()}>
+-        <MenuItem href="/aitools" onClick={clickAiTools} icon="#aitools" label={t("actAiTools", "AI Tools")} />
+-      </Show>
+-      <For each={extPlugins()}>
+-        {(plugin) => (
+-          <MenuItem
+-            href={`/plugin/${pluginRouteId(plugin.id)}`}
+-            icon="#plugin"
+-            label={plugin.name}
+-          />
+-        )}
+-      </For>
++    <nav class="tool-menu xl-side">
++      <MenuItem href="/" icon="#home" label="홈" end />
++      <MenuItem onClick={() => createDocument("cell")} icon="#templates" label="새로 만들기" />
++      <MenuItem href="/open" icon="#folder" label="열기" />
+       <li class="menu-item devider" />
+-      <MenuItem href={settingsHref()} icon="#settings" label={t("actSettings")} action="settings" class="cls-btn" isActive={isSettingsActive} />
+-      <MenuItem onClick={openAbout} icon="#about" label={t("actAbout")} hidden={!aboutVisible()} />
++      <MenuItem href={settingsHref()} icon="#settings" label="옵션" action="settings" class="cls-btn" isActive={isSettingsActive} />
++      <MenuItem onClick={openAbout} icon="#about" label="정보" hidden={!aboutVisible()} />
+     </nav>
+   );
+ }

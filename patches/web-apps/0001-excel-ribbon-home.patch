@@ -1,0 +1,1569 @@
+diff --git a/apps/common/main/lib/controller/Desktop.js b/apps/common/main/lib/controller/Desktop.js
+index d7858119..a36e6181 100644
+--- a/apps/common/main/lib/controller/Desktop.js
++++ b/apps/common/main/lib/controller/Desktop.js
+@@ -395,6 +395,50 @@ define([
+             $('.toolbar').addClass('editor-native-color');
+         }
+ 
++        // Clocell: 잠금 파일에서 사용 중인 사람 이름 읽기
++        //  - 엑셀: 같은 폴더의 '~$파일명' (54번째 바이트부터 이름 길이, 56번째부터 UTF-16 이름)
++        //  - 클로셀/ONLYOFFICE/리브레오피스: '.~lock.파일명#' (",사용자,컴퓨터,날짜,..." 형식)
++        const clcReadLockOwner = function (path) {
++            try {
++                if ( !path || !native.GetImageBase64 ) return '';
++                var p = path.replace(/\\/g, '/'), k = p.lastIndexOf('/');
++                var dir = p.substring(0, k + 1), fn = p.substring(k + 1);
++                var b64 = native.GetImageBase64(dir + '~$' + fn, true);
++                var bin = b64 ? atob(b64) : '';
++                if ( bin.length >= 58 ) {
++                    var n = bin.charCodeAt(54) | (bin.charCodeAt(55) << 8);
++                    if ( n > 0 && n <= 54 && bin.length >= 56 + 2 * n ) {
++                        var name = '';
++                        for (var i = 0; i < n; i++) name += String.fromCharCode(bin.charCodeAt(56 + 2 * i) | (bin.charCodeAt(57 + 2 * i) << 8));
++                        name = name.trim();
++                        if ( name ) return name;
++                    }
++                }
++                var b2 = native.GetImageBase64(dir + '.~lock.' + fn + '#', true);
++                if ( b2 ) {
++                    var t = decodeURIComponent(escape(atob(b2))), a = t.split(',');
++                    if ( a.length >= 2 && a[1].trim() ) return a[1].trim();
++                }
++                // 엑셀이 연 .xls는 ~$ 파일이 없을 수 있어서, 엑셀처럼 파일 안의 WriteAccess(마지막 사용자) 이름을 읽는다
++                if ( /\.xls$/i.test(fn) ) {
++                    var b3 = native.GetImageBase64(p, true), x = b3 ? atob(b3) : '';
++                    var pos = 0;
++                    while ( (pos = x.indexOf('\x5c\x00\x70\x00', pos)) >= 0 && pos < x.length - 120 ) {
++                        var cch = x.charCodeAt(pos + 4) | (x.charCodeAt(pos + 5) << 8), fl = x.charCodeAt(pos + 6);
++                        if ( cch > 0 && cch <= 54 && (fl === 0 || fl === 1) ) {
++                            var w = '';
++                            for (var j = 0; j < cch; j++)
++                                w += fl ? String.fromCharCode(x.charCodeAt(pos + 7 + 2 * j) | (x.charCodeAt(pos + 8 + 2 * j) << 8)) : x.charAt(pos + 7 + j);
++                            w = w.replace(/\s+$/, '');
++                            if ( w ) return w;
++                        }
++                        pos += 4;
++                    }
++                }
++            } catch (e) {}
++            return '';
++        };
++
+         const _onDocumentReady = function () {
+             if ( config.isEdit ) {
+                 function get_locked_message (t) {
+@@ -416,6 +460,23 @@ define([
+                     api.asc_setLocalRestrictions(Asc.c_oAscLocalRestrictionType.None);
+                     if (window.PDFE) api.asc_setRestriction(Asc.c_oAscRestrictionType.OnlyForms);
+ 
++                    if ( locktype & Asc.c_oAscLocalRestrictionType.Locked ) {
++                        // Clocell: 엑셀처럼 누가 쓰는 중인지 알려준다 (~$ 소유자 파일 / .~lock 파일에서 이름 읽기)
++                        var clcPath = native.LocalFileGetSourcePath ? native.LocalFileGetSourcePath() : '';
++                        var clcFile = (clcPath || '').replace(/\\/g, '/').split('/').pop() || webapp.getController('Viewport').getView('Common.Views.Header').documentCaption || '';
++                        var clcWho = clcReadLockOwner(clcPath) || '다른 사용자';
++                        Common.UI.alert({
++                            title: '파일 사용 중',
++                            msg: '\'' + Common.Utils.String.htmlEncode(clcFile) + '\'은(는) \'' + Common.Utils.String.htmlEncode(clcWho) + '\'이(가) 편집하고 있어서 잠겨 있습니다.<br><br>읽기 전용으로 열었습니다. 고친 내용은 [다른 이름으로 저장]으로 따로 저장할 수 있습니다.',
++                            iconCls: 'warn',
++                            buttons: [{value: 'ro', caption: '읽기 전용'}, {value: 'close', caption: '닫기'}],
++                            primary: 'ro',
++                            callback: function (btn) {
++                                if ( btn == 'close' )
++                                    native.execCommand('editor:event', JSON.stringify({action: 'file:close'}));
++                            }
++                        });
++                    } else
+                     (new Common.UI.SynchronizeTip({
+                         extCls: 'no-arrow',
+                         placement: 'bottom',
+diff --git a/apps/common/main/lib/view/Draw.js b/apps/common/main/lib/view/Draw.js
+index e516992d..a0f64875 100644
+--- a/apps/common/main/lib/view/Draw.js
++++ b/apps/common/main/lib/view/Draw.js
+@@ -55,14 +55,34 @@ define([
+     'use strict';
+ 
+     Common.Views.Draw = Common.UI.BaseView.extend(_.extend((function(){
++        // Clocell: 엑셀 그리기 탭 배치 — 실행 취소 | 그리기 도구 | 변환 | 재생 | 도움말
++        var ph = function (cap, icon) { return '<span class="btn-slot text x-huge clc-ph" data-cap="' + cap + '" data-icon="' + icon + '"></span>'; };
+         var template =
+-            '<div class="group">' +
++            '<div class="cgroup" data-caption="실행 취소"><div class="group small">' +
++                '<div class="elset"><span id="slot-btn-draw-undo" class="btn-slot"></span></div>' +
++                '<div class="elset"><span id="slot-btn-draw-redo" class="btn-slot"></span></div>' +
++            '</div></div>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="그리기 도구"><div class="group">' +
+             '<span id="slot-btn-draw-select" class="btn-slot text x-huge"></span>' +
++            ph('올가미\\n선택', 'btn-select') +
++            '<span id="slot-btn-draw-eraser" class="btn-slot text x-huge"></span>' +
+             '<span id="slot-btn-draw-pen-0" class="btn-slot text x-huge emptycaption"></span>' +
+             '<span id="slot-btn-draw-pen-1" class="btn-slot text x-huge emptycaption"></span>' +
+             '<span id="slot-btn-draw-pen-2" class="btn-slot text x-huge emptycaption"></span>' +
+-            '<span id="slot-btn-draw-eraser" class="btn-slot text x-huge"></span>' +
+-            '</div>';
++            '<span id="slot-btn-draw-pen-3" class="btn-slot text x-huge emptycaption"></span>' +
++            '<span id="slot-btn-draw-pen-4" class="btn-slot text x-huge emptycaption"></span>' +
++            '<span id="slot-btn-draw-pen-5" class="btn-slot text x-huge emptycaption"></span>' +
++            ph('추가', 'btn-pen-tool') +
++            '</div></div>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="변환"><div class="group">' +
++                ph('잉크를\\n셰이프로', 'btn-insertshape') + ph('잉크를\\n수식으로', 'btn-insertequation') +
++            '</div></div>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="재생"><div class="group">' + ph('잉크\\n리플레이', 'btn-update') + '</div></div>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="도움말"><div class="group">' + ph('잉크\\n도움말', 'btn-big-more') + '</div></div>';
+         var templateSection =
+             '<section id="draw-ink-panel" class="panel" data-tab="draw" role="tabpanel" aria-labelledby="draw">' +
+             template +
+@@ -105,13 +125,16 @@ define([
+ 
+                 var _set = Common.enumLock;
+                 var penOptions = [
+-                        {hint: this.txtPen,  color: '3D8A44',  opacity: 100, size: {arr: [0.25, 0.5, 1, 2, 3.5], idx: 2}, iconCls: 'btn-pen-tool', idx: 0},
++                        {hint: this.txtPen,  color: '000000',  opacity: 100, size: {arr: [0.25, 0.5, 1, 2, 3.5], idx: 2}, iconCls: 'btn-pen-tool', idx: 0},
+                         {hint: this.txtPen,  color: 'D43230',  opacity: 100, size: {arr: [0.25, 0.5, 1, 2, 3.5], idx: 2}, iconCls: 'btn-pen-tool', idx: 1},
+-                        {hint: this.txtHighlighter,  color: 'FFFC54',  opacity: 50, size: {arr: [2, 4, 6, 8, 10], idx: 2}, iconCls: 'btn-highlighter-tool', idx: 2,
++                        {hint: this.txtPen,  color: '7F7F7F',  opacity: 100, size: {arr: [0.25, 0.5, 1, 2, 3.5], idx: 1}, iconCls: 'btn-pen-tool', idx: 2},
++                        {hint: this.txtHighlighter,  color: 'FFFC54',  opacity: 50, size: {arr: [2, 4, 6, 8, 10], idx: 2}, iconCls: 'btn-highlighter-tool', idx: 3,
+                          colors: [
+                              'FFFC54', '72F54A', '74F9FD', 'EB51F7', 'A900F9', 'EF8B3A', '7272FF', 'FF63A4', '1DFF92', '03DA18',
+                              '249B01', 'C504D2', '0633D1', 'FFF7A0', 'FF0303', 'FFFFFF', 'D3D3D4', '969696', '606060', '000000'
+-                         ]}
++                         ]},
++                        {hint: this.txtPen,  color: '2F5597',  opacity: 100, size: {arr: [0.25, 0.5, 1, 2, 3.5], idx: 2}, iconCls: 'btn-pen-tool', idx: 4},
++                        {hint: this.txtPen,  color: '3D8A44',  opacity: 100, size: {arr: [0.25, 0.5, 1, 2, 3.5], idx: 2}, iconCls: 'btn-pen-tool', idx: 5}
+                     ],
+                     lock = (this.appPrefix === 'de-') ? [_set.headerLock, _set.previewReviewMode, _set.viewFormMode, _set.lostConnect, _set.docLockViewIns, _set.docLockForms, _set.docLockCommentsIns, _set.viewMode] :
+                            (this.appPrefix === 'pe-') ? [_set.slideDeleted, _set.lostConnect, _set.noSlides] :
+@@ -268,6 +291,15 @@ define([
+                 });
+                 this.btnEraser && this.btnEraser.render(this.$el.find('#slot-btn-draw-eraser'));
+                 this.btnSelect && this.btnSelect.render(this.$el.find('#slot-btn-draw-select'));
++                var clcApi = function () { var a = window.SSE || window.DE || window.PE || window.PDFE; var m = a && a.getController && a.getController('Main'); return m && m.api; };
++                if (this.$el.find('#slot-btn-draw-undo').length) {
++                    var bu = new Common.UI.Button({cls: 'btn-toolbar', iconCls: 'toolbar__icon btn-undo icon-rtl', hint: '실행 취소 (Ctrl+Z)'});
++                    bu.render(this.$el.find('#slot-btn-draw-undo'));
++                    bu.on('click', function () { var api = clcApi(); api && (api.asc_Undo ? api.asc_Undo() : api.Undo && api.Undo()); });
++                    var br = new Common.UI.Button({cls: 'btn-toolbar', iconCls: 'toolbar__icon btn-redo icon-rtl', hint: '다시 실행 (Ctrl+Y)'});
++                    br.render(this.$el.find('#slot-btn-draw-redo'));
++                    br.on('click', function () { var api = clcApi(); api && (api.asc_Redo ? api.asc_Redo() : api.Redo && api.Redo()); });
++                }
+                 return this.$el;
+             },
+ 
+diff --git a/apps/common/main/lib/view/Header.js b/apps/common/main/lib/view/Header.js
+index 48f1f1bb..67c3c171 100644
+--- a/apps/common/main/lib/view/Header.js
++++ b/apps/common/main/lib/view/Header.js
+@@ -622,9 +622,9 @@ define([
+                         if (item.value === 'save') {
+                             item.setChecked(Common.localStorage.getBool(me.appPrefix + 'quick-access-save', true), true);
+                         } else if (item.value === 'print') {
+-                            item.setChecked(Common.localStorage.getBool(me.appPrefix + 'quick-access-print', true), true);
++                            item.setChecked(Common.localStorage.getBool(me.appPrefix + 'quick-access-print', false), true);
+                         } else if (item.value === 'quick-print') {
+-                            item.setChecked(Common.localStorage.getBool(me.appPrefix + 'quick-access-quick-print', true), true);
++                            item.setChecked(Common.localStorage.getBool(me.appPrefix + 'quick-access-quick-print', false), true);
+                         } else if (item.value === 'undo') {
+                             item.setChecked(Common.localStorage.getBool(me.appPrefix + 'quick-access-undo', true), true);
+                         } else if (item.value === 'redo') {
+@@ -1165,6 +1165,7 @@ define([
+ 
+                     !!$labelDocName && $labelDocName.hide().off();                  // hide document title if it was created in right box
+                     $labelDocName = $html.find('#title-doc-name');
++                    setTimeout(function () { me.clcDecorateTitle && me.clcDecorateTitle(); }, 300);
+                     setTimeout(function() { me.setDocTitle(me.documentCaption); }, 50);
+ 
+                     me.options.wopi && $labelDocName.attr('maxlength', me.options.wopi.FileNameMaxLength);
+@@ -1196,11 +1197,11 @@ define([
+                             btn: me.btnPrint,
+                             label: me.tipPrint
+                         };
+-                        !Common.localStorage.getBool(me.appPrefix + 'quick-access-print', true) && me.btnPrint.hide();
++                        !Common.localStorage.getBool(me.appPrefix + 'quick-access-print', false) && me.btnPrint.hide();
+                     }
+                     if ( config.canQuickPrint && config.twoLevelHeader ) {
+                         me.btnPrintQuick = createTitleButton('toolbar__icon icon--inverse btn-quick-print', $html.findById('#slot-btn-dt-print-quick'), true, undefined, undefined, 'Q');
+-                        !Common.localStorage.getBool(me.appPrefix + 'quick-access-quick-print', true) && me.btnPrintQuick.hide();
++                        !Common.localStorage.getBool(me.appPrefix + 'quick-access-quick-print', false) && me.btnPrintQuick.hide();
+                     }
+                     if (config.showSaveButton) {
+                         let save_icon = config.canSaveToFile || config.isDesktopApp && config.isOffline ? 'btn-save' : 'btn-download';
+@@ -1459,11 +1460,42 @@ define([
+                 return (name.substring(idx) == this.fileExtention) ? name.substring(0, idx) : name ;
+             },
+ 
++            clcDecorateTitle: function () {
++                var $box = $('#box-document-title');
++                if (!$box.length || !$labelDocName) return;
++                var me = this;
++                if (!$box.find('.clc-search').length) {
++                    var $s = $('<div class="clc-search"><i class="clc-search-ico"></i><input id="clc-search-input" type="text" placeholder="검색" autocomplete="off" spellcheck="false"/></div>');
++                    $box.append($s);
++                    $(window).on('resize', function () { setTimeout(function () { me.clcDecorateTitle(); }, 60); });
++                    $s.find('input').on('keydown', function (e) {
++                        if (e.keyCode === 13) {
++                            var txt = $(this).val();
++                            var app = window.SSE || window.DE || window.PE || window.PDFE;
++                            var lm = app && app.getController && app.getController('LeftMenu');
++                            if (lm && lm.onShowHideSearch) lm.onShowHideSearch(true, txt);
++                        } else if (e.keyCode === 27) {
++                            $(this).val('').blur();
++                        }
++                        e.stopPropagation();
++                    });
++                }
++                var $suf = $box.find('.clc-title-suffix');
++                if (!$suf.length) { $suf = $('<span class="clc-title-suffix"></span>'); $box.append($suf); }
++                var full = (me.documentCaption || $labelDocName.val() || '') + '';
++                $suf.text((/\.(xls|doc|ppt)$/i.test(full) ? '[호환 모드] - Clocell' : '- Clocell'));
++                var pos = $labelDocName.offset(), bpos = $box.offset();
++                if (pos && bpos && $labelDocName.is(':visible')) {
++                    $suf.css({left: Math.round(pos.left - bpos.left + $labelDocName.outerWidth() + 2) + 'px'}).show();
++                } else $suf.hide();
++            },
++
+             setDocTitle: function(name){
+                 if (!$labelDocName) return;
+                 var width = this.getTextWidth(name || $labelDocName.val());
+                 (width>=0) && $labelDocName.width(width);
+                 name && (width>=0) && $labelDocName.val(name);
++                this.clcDecorateTitle && this.clcDecorateTitle();
+                 if (this._showImgCrypted && width>=0) {
+                     this.imgCrypted.toggleClass('hidden', false);
+                     this._showImgCrypted = false;
+diff --git a/apps/spreadsheeteditor/main/app/controller/Toolbar.js b/apps/spreadsheeteditor/main/app/controller/Toolbar.js
+index b01af3c2..aeebafdd 100644
+--- a/apps/spreadsheeteditor/main/app/controller/Toolbar.js
++++ b/apps/spreadsheeteditor/main/app/controller/Toolbar.js
+@@ -524,6 +524,15 @@ define([
+ 
+                 if (toolbar.btnCondFormat.rendered) {
+                     toolbar.btnCondFormat.menu.on('show:before',            _.bind(this.onShowBeforeCondFormat, this, this.toolbar, 'toolbar'));
++                    toolbar.btnSortFilter && toolbar.btnSortFilter.menu.on('item:click', _.bind(function(menu, item) {
++                        switch (item.value) {
++                            case 'asc': this.onSortType(Asc.c_oAscSortOptions.Ascending); break;
++                            case 'desc': this.onSortType(Asc.c_oAscSortOptions.Descending); break;
++                            case 'custom': Common.NotificationCenter.trigger('data:sortcustom', this); break;
++                            case 'filter': this.onAutoFilter(); break;
++                            case 'clear': this.onClearFilter(); break;
++                        }
++                    }, this));
+                 }
+                 if (toolbar.btnFormatCell.rendered) {
+                     toolbar.btnFormatCell.menu.on('show:before',            _.bind(this.onShowBeforeCellFormat, this, this.toolbar));
+@@ -4658,6 +4667,32 @@ define([
+             return compactview;
+         },
+ 
++        // Clocell: 엑셀 자리에 있는데 클로셀에 없는 기능은 회색 버튼으로, 버튼 이름은 엑셀과 같게
++        clcDecorate: function ($root) {
++            if (!$root || !$root.length) return;
++            var nl = function (t) { return (t || '').split('\\n').map(function (l) { return l.replace(/ /g, '\u00a0'); }).join('\n'); };
++            $root.find('.clc-ph').each(function () {
++                var $s = $(this);
++                if ($s.data('clcdone')) return;
++                $s.data('clcdone', 1);
++                var cap = nl($s.attr('data-cap'));
++                var b = new Common.UI.Button({
++                    cls: 'btn-toolbar x-huge icon-top clc-ph-btn',
++                    iconCls: 'toolbar__icon ' + $s.attr('data-icon'),
++                    caption: cap,
++                    disabled: true
++                });
++                b.render($s);
++                b.updateHint && b.updateHint(cap.replace(/\n/g, ' ') + ' — 클로셀에 아직 없는 기능');
++            });
++            $root.find('[data-clc-cap]').each(function () {
++                var $s = $(this), c = $s.find('.caption').first();
++                if (!c.length) return;
++                var keep = c.children().detach();
++                c.text(nl($s.attr('data-clc-cap'))).append(keep);
++            });
++        },
++
+         onAppShowed: function (config) {
+             var me = this;
+             me.appConfig = config;
+@@ -4674,6 +4709,43 @@ define([
+                 var tab = {action: 'review', caption: me.toolbar.textTabCollaboration, layoutname: 'toolbar-collaboration', dataHintTitle: 'U'};
+                 var $panel = me.getApplication().getController('Common.Controllers.ReviewChanges').createToolbarPanel();
+                 if ($panel) {
++                    me._clcReviewPanel = $panel;
++                    // Clocell: 엑셀 검토 탭 순서 — 언어 교정 | 접근성 | 언어 | 메모 | 보호 | 잉크
++                    (function () {
++                        var $old = $panel.children().detach();
++                        var cg = function (cap, inner) { return '<div class="cgroup" data-caption="' + cap + '"><div class="group">' + inner + '</div></div>'; };
++                        var sep = '<div class="separator long"></div>';
++                        $panel.append($(cg('언어 교정', '<span class="btn-slot text x-huge" id="slot-btn-clc-spell"></span>' + '<span class="btn-slot text x-huge" id="slot-btn-clc-thes"></span>' + '<span class="btn-slot text x-huge clc-ph" data-cap="통합\\n문서 통계" data-icon="btn-properties"></span>') + sep +
++                            cg('접근성', '<span class="btn-slot text x-huge clc-ph" data-cap="접근성\\n검사" data-icon="btn-ic-protect"></span>') + sep +
++                            cg('언어', '<span class="btn-slot text x-huge" id="slot-btn-clc-trans"></span>' + '<span class="btn-slot text x-huge clc-ph" data-cap="한글/\\n한자 변환" data-icon="btn-big-text"></span>') + sep));
++                        var $memo = $('<div class="cgroup" data-caption="메모"></div>').append($old);
++                        $panel.append($memo);
++                        me._clcReviewTail = function () {
++                            $panel.append($(sep + cg('잉크', '<span class="btn-slot text x-huge clc-ph" data-cap="잉크\\n숨기기" data-icon="btn-highlighter-tool"></span>')));
++                        };
++                        var bs = new Common.UI.Button({cls: 'btn-toolbar x-huge icon-top', iconCls: 'toolbar__icon btn-ic-docspell', caption: '맞춤법\n검사', dataHint: '1', dataHintDirection: 'bottom', dataHintOffset: 'small'});
++                        bs.render($panel.find('#slot-btn-clc-spell'));
++                        var runPlugin = function (guid) { me.api && me.api.asc_pluginRun && me.api.asc_pluginRun(guid, 0, ''); };
++                        var bt = new Common.UI.Button({cls: 'btn-toolbar x-huge icon-top', iconCls: 'toolbar__icon btn-big-text', caption: '동의어\n사전', dataHint: '1', dataHintDirection: 'bottom', dataHintOffset: 'small'});
++                        bt.render($panel.find('#slot-btn-clc-thes'));
++                        bt.on('click', function () { runPlugin('asc.{BE5CBF95-C0AD-4842-B157-AC40FEDD9840}'); });
++                        var btr = new Common.UI.Button({cls: 'btn-toolbar x-huge icon-top', iconCls: 'toolbar__icon btn-big-text-vertical', caption: '번역', dataHint: '1', dataHintDirection: 'bottom', dataHintOffset: 'small'});
++                        btr.render($panel.find('#slot-btn-clc-trans'));
++                        btr.on('click', function () { runPlugin('asc.{7327FC95-16DA-41D9-9AF2-0E7F449F6800}'); });
++                        bs.on('click', function () {
++                            var lm = me.getApplication().getController('LeftMenu');
++                            if (!lm || !lm.leftMenu) return;
++                            var sb = lm.leftMenu.btnSpellcheck;
++                            if (!sb) return;
++                            if (!lm.leftMenu.$el.is(':visible')) {   // 왼쪽 패널을 잠깐만 보이게 (설정은 바꾸지 않음)
++                                lm.leftMenu.show();
++                                Common.NotificationCenter.trigger('layout:changed', 'main');
++                            }
++                            sb.show && sb.show();
++                            sb.setDisabled && sb.setDisabled(false);
++                            if (!sb.pressed) { sb.toggle(true); sb.trigger('click', sb); }
++                        });
++                    })();
+                     me.toolbar.addTab(tab, $panel, 6);
+                     me.toolbar.setVisible('review', (config.isEdit || config.canViewReview || config.canCoAuthoring && config.canComments) && Common.UI.LayoutManager.isElementVisible('toolbar-collaboration'));
+                 }
+@@ -4781,8 +4853,7 @@ define([
+                         var $box = me.toolbar.btnUndo.$el.hide().next().hide().parent();
+ 
+                         // move 'paste' button to the container instead of 'undo' and 'redo'
+-                        me.toolbar.btnPaste.$el.detach().appendTo($box);
+-                        me.toolbar.btnPaste.$el.find('button').attr('data-hint-direction', 'bottom');
++                        // Clocell: 붙여넣기는 홈 탭 클립보드 그룹에 그대로 둔다
+                         me.toolbar.btnCopy.$el.removeClass('split');
+                         me.toolbar.processPanelVisible(null, true);
+                     }
+@@ -4793,9 +4864,19 @@ define([
+                         if ($panel) {
+                             (config.isSignatureSupport || config.isPasswordSupport) && $panel.append($('<div class="separator long"></div>'));
+                             var wbtab = me.getApplication().getController('WBProtection');
+-                            $panel.append(wbtab.createToolbarPanel());
+-                            me.toolbar.addTab(tab, $panel, 7);
+-                            me.toolbar.setVisible('protect', Common.UI.LayoutManager.isElementVisible('toolbar-protect'));
++                            var $clcWb = $(wbtab.createToolbarPanel());
++                            $panel.append($clcWb);
++                            if ( me._clcReviewPanel ) {
++                                // Clocell: 엑셀처럼 시트 보호·통합 문서 보호는 검토 탭의 '보호' 묶음으로
++                                me._clcReviewPanel.append($('<div class="separator long"></div>'));
++                                $clcWb.find('#slot-chk-locked-cell, #slot-chk-locked-shape').closest('.group').hide();
++                                $clcWb.filter('.separator').hide();
++                                me._clcReviewPanel.append($('<div class="cgroup" data-caption="보호"></div>').append($clcWb).append($('<span class="btn-slot text x-huge clc-ph" data-cap="통합 문서\\n공유 해제" data-icon="btn-ic-sharing"></span>')));
++                                me._clcReviewTail && me._clcReviewTail();
++                            } else {
++                                me.toolbar.addTab(tab, $panel, 7);
++                                me.toolbar.setVisible('protect', Common.UI.LayoutManager.isElementVisible('toolbar-protect'));
++                            }
+                             Array.prototype.push.apply(me.toolbar.lockControls, wbtab.getView('WBProtection').getButtons());
+                         }
+                     }
+@@ -4815,6 +4896,34 @@ define([
+                     !editmode && !compactview && visible && Common.Utils.InternalSettings.set('toolbar-active-tab', 'view'); // need to activate later
+                 }
+                 config.isEdit && Array.prototype.push.apply(me.toolbar.lockControls, viewtab.getView('ViewTab').getButtons());
++
++                // Clocell: 엑셀의 '도움말' 탭
++                var $help = $('<section class="panel" data-tab="clchelp" role="tabpanel">' +
++                    '<div class="cgroup" data-caption="도움말"><div class="group">' +
++                        '<span class="btn-slot text x-huge" id="slot-btn-clc-help"></span>' +
++                        '<span class="btn-slot text x-huge" id="slot-btn-clc-feedback"></span>' +
++                        '<span class="btn-slot text x-huge" id="slot-btn-clc-training"></span>' +
++                    '</div></div><div class="separator long"></div>' +
++                    '<div class="cgroup" data-caption="휴대폰"><div class="group">' +
++                        '<span class="btn-slot text x-huge" id="slot-btn-clc-mobile"></span>' +
++                    '</div></div></section>');
++                var mkbtn = function (id, icon, cap, slot, disabled) {
++                    var b = new Common.UI.Button({id: id, cls: 'btn-toolbar x-huge icon-top', iconCls: 'toolbar__icon ' + icon, caption: cap, disabled: !!disabled, dataHint: '1', dataHintDirection: 'bottom', dataHintOffset: 'small'});
++                    b.render($help.find(slot));
++                    return b;
++                };
++                var btnHelp = mkbtn('id-clc-btn-help', 'btn-help', '도움말', '#slot-btn-clc-help');
++                mkbtn('id-clc-btn-feedback', 'btn-menu-chat', '피드백', '#slot-btn-clc-feedback', true);
++                mkbtn('id-clc-btn-training', 'btn-menu-about', '교육\n표시', '#slot-btn-clc-training', true);
++                mkbtn('id-clc-btn-mobile', 'btn-switch-mobile', '모바일 앱\n가져오기', '#slot-btn-clc-mobile', true);
++                btnHelp.on('click', function () {
++                    var lm = me.getApplication().getController('LeftMenu');
++                    lm && lm.leftMenu && lm.leftMenu.showMenu('file:help');
++                });
++                me.toolbar.addTab({caption: '도움말', action: 'clchelp', layoutname: 'toolbar-clchelp', dataHintTitle: 'Y'}, $help, 9);
++                me.toolbar.setVisible('clchelp', true);
++                me.clcDecorate(me.toolbar.$el);
++                setTimeout(function () { me.clcDecorate(me.toolbar.$el); }, 800);
+             }
+         },
+ 
+diff --git a/apps/spreadsheeteditor/main/app/template/Toolbar.template b/apps/spreadsheeteditor/main/app/template/Toolbar.template
+index 88e36a3d..ef7d8a05 100644
+--- a/apps/spreadsheeteditor/main/app/template/Toolbar.template
++++ b/apps/spreadsheeteditor/main/app/template/Toolbar.template
+@@ -6,7 +6,7 @@
+     </section>
+     <section class="box-controls" role="tabpanel">
+         <section class="panel static">
+-            <div class="group no-mask small">
++            <div class="group no-mask small" style="display:none">
+                 <div class="elset">
+                     <span class="btn-slot" id="slot-btn-save" data-layout-name="toolbar-save"></span>
+                 </div>
+@@ -14,89 +14,82 @@
+                     <span class="btn-slot" id="slot-btn-print"></span>
+                 </div>
+             </div>
+-            <div class="separator long"></div>
+-            <div class="group small">
+-                <div class="elset">
+-                    <span class="btn-slot split" id="slot-btn-copy"></span>
+-                    <span class="btn-slot split" id="slot-btn-paste"></span>
+-                </div>
++            <div class="group small" style="display:none">
+                 <div class="elset">
+                     <span class="btn-slot split" id="slot-btn-undo"></span>
+                     <span class="btn-slot" id="slot-btn-redo"></span>
+                 </div>
+             </div>
+-            <div class="group small">
+-                <div class="elset">
+-                    <span class="btn-slot" id="slot-btn-cut"></span>
+-                </div>
+-                <div class="elset">
+-                    <span class="btn-slot" id="slot-btn-copystyle"></span>
+-                </div>
+-            </div>
+-            <div class="separator long"></div>
+         </section>
+         <section class="box-panels">
+             <section class="panel" data-tab="home" role="tabpanel" aria-labelledby="home">
++                <div class="cgroup" data-caption="클립보드">
++                    <div class="group">
++                        <span class="btn-slot text x-huge" id="slot-btn-paste"></span>
++                    </div>
++                    <div class="group small rows3">
++                        <div class="elset">
++                            <span class="btn-slot" id="slot-btn-cut"></span>
++                        </div>
++                        <div class="elset">
++                            <span class="btn-slot" id="slot-btn-copy"></span>
++                        </div>
++                        <div class="elset">
++                            <span class="btn-slot" id="slot-btn-copystyle"></span>
++                        </div>
++                    </div>
++                </div>
++                <div class="separator long"></div>
++                <div class="cgroup" data-caption="글꼴">
+                 <div class="group small">
+                     <div class="elset font-attr-top display-flex-row-center">
+                         <span class="btn-slot float-left" id="slot-field-fontname"></span>
+                         <span class="btn-slot float-left" id="slot-field-fontsize"></span>
+                         <span class="btn-slot float-left" id="slot-btn-incfont"></span>
+                         <span class="btn-slot float-left" id="slot-btn-decfont"></span>
+-                        <span class="btn-slot float-left split" id="slot-btn-changecase"></span>
++                        
+                     </div>
+                     <div class="elset font-attr">
+                         <span class="btn-slot" id="slot-btn-bold"></span>
+                         <span class="btn-slot" id="slot-btn-italic"></span>
+                         <span class="btn-slot" id="slot-btn-underline"></span>
+-                        <span class="btn-slot" id="slot-btn-strikeout"></span>
+-                        <span class="btn-slot split" id="slot-btn-subscript"></span>
+-                        <span class="btn-slot split" id="slot-btn-fontcolor"></span>
+-                        <span class="btn-slot split" id="slot-btn-fillparag"></span>
++                        <span class="xl-sep"></span>
+                         <span class="btn-slot split" id="slot-btn-borders"></span>
++                        <span class="xl-sep"></span>
++                        <span class="btn-slot split" id="slot-btn-fillparag"></span>
++                        <span class="btn-slot split" id="slot-btn-fontcolor"></span>
+                     </div>
+                 </div>
++                </div>
+                 <div class="separator long"></div>
++                <div class="cgroup" data-caption="맞춤">
+                 <div class="group small">
+                     <div class="elset">
+                         <span class="btn-slot split-small" id="slot-btn-top"></span>
+                         <span class="btn-slot split-small" id="slot-btn-middle"></span>
+                         <span class="btn-slot split-small" id="slot-btn-bottom"></span>
+-                        <span class="btn-slot split-small" id="slot-btn-wrap"></span>
+                         <span class="btn-slot split" id="slot-btn-text-orient"></span>
++                        <span class="xl-sep"></span>
++                        <span class="btn-slot xl-cap" id="slot-btn-wrap"></span>
+                     </div>
+                     <div class="elset">
+                         <span class="btn-slot split-small" id="<% if (!isRTL) { %>slot-btn-align-left<% } else { %>slot-btn-align-right<% } %>"></span>
+                         <span class="btn-slot split-small" id="slot-btn-align-center"></span>
+                         <span class="btn-slot split-small" id="<% if (!isRTL) { %>slot-btn-align-right<% } else { %>slot-btn-align-left<% } %>"></span>
+-                        <span class="btn-slot split-small" id="slot-btn-align-just"></span>
+-                        <span class="btn-slot split" id="slot-btn-merge"></span>
+-                        <span class="btn-slot split" id="slot-btn-direction"></span>
+-                    </div>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot split" id="slot-btn-formula"></span>
+-                        <span class="btn-slot split" id="slot-btn-fill-num"></span>
++                        <span class="xl-sep"></span>
++                        <span class="btn-slot xl-cap split" id="slot-btn-merge"></span>
+                     </div>
+-                    <div class="elset">
+-                        <span class="btn-slot split" id="slot-btn-named-range"></span>
+-                        <span class="btn-slot split" id="slot-btn-clear"></span>
++                    <div style="display:none">
++                        <span class="btn-slot" id="slot-btn-align-just"></span>
++                        <span class="btn-slot" id="slot-btn-direction"></span>
++                        <span class="btn-slot" id="slot-btn-strikeout"></span>
++                        <span class="btn-slot" id="slot-btn-subscript"></span>
++                        <span class="btn-slot" id="slot-btn-changecase"></span>
+                     </div>
+                 </div>
+-                <div class="separator long"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot split slot-sortdesc"></span>
+-                        <span class="btn-slot slot-sortasc"></span>
+-                    </div>
+-                    <div class="elset">
+-                        <span class="btn-slot split slot-btn-setfilter"></span>
+-                        <span class="btn-slot slot-btn-clear-filter"></span>
+-                    </div>
+                 </div>
+                 <div class="separator long"></div>
++                <div class="cgroup" data-caption="표시 형식">
+                 <div class="group small">
+                     <div class="elset display-flex-row-center">
+                         <span class="btn-slot" id="slot-btn-format" style="min-width: 135px; flex-grow: 1;"></span>
+@@ -105,210 +98,73 @@
+                         <span class="btn-slot split-large" id="slot-btn-currency"></span>
+                         <span class="btn-slot split-small" id="slot-btn-percents"></span>
+                         <span class="btn-slot split-small" id="slot-btn-comma"></span>
+-                        <span class="btn-slot split-small" id="slot-btn-digit-dec"></span>
+-                        <span class="btn-slot" id="slot-btn-digit-inc"></span>
++                        <span class="btn-slot split-small" id="slot-btn-digit-inc"></span>
++                        <span class="btn-slot" id="slot-btn-digit-dec"></span>
+                     </div>
+                 </div>
+-                <div class="separator long"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot split" id="slot-btn-cell-ins"></span>
+-                    </div>
+-                    <div class="elset">
+-                        <span class="btn-slot split" id="slot-btn-cell-del"></span>
+-                    </div>
+-                </div>
+-                <div class="separator long invisible"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-cell-format"></span>
+                 </div>
+                 <div class="separator long"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot split" id="slot-btn-condformat"></span>
++                <div class="cgroup" data-caption="스타일">
++                    <div class="group">
++                        <span class="btn-slot text x-huge split" id="slot-btn-condformat"></span>
+                     </div>
+-                    <div class="elset">
+-                        <span class="btn-slot split" id="slot-btn-table-tpl"></span>
++                    <div class="group">
++                        <span class="btn-slot text x-huge split" id="slot-btn-table-tpl"></span>
+                     </div>
+-                </div>
+-                <div class="separator long invisible"></div>
+-                <div class="group small flex field-styles" id="slot-field-styles" style="width: 670px; min-width: 148px;" data-group-width="670px"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot" id="slot-btn-replace"></span>
+-                    </div>
+-                    <div class="elset">
+-                        <span class="btn-slot" id="slot-btn-select-all"></span>
++                    <div class="group">
++                        <span class="btn-slot text x-huge" id="slot-btn-clc-cellstyle"></span>
+                     </div>
+-                </div>
+-            </section>
+-            <section class="panel" data-tab="ins" role="tabpanel" aria-labelledby="ins">
+-                <div class="group">
+-                    <span class="btn-slot text x-huge slot-add-pivot"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-instable"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-insimage"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-insshape"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-inssmartart"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-insrecommend"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-inschart"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-inssparkline"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge slot-comment"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-inshyperlink"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-insslicer"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-instext"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-instextart"></span>
+-                    <span class="btn-slot text x-huge slot-editheader"></span>
++                    <div class="group small flex field-styles clc-hidden-styles" id="slot-field-styles" style="width: 420px; min-width: 148px;" data-group-width="420px"></div>
+                 </div>
+                 <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-insequation"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-inssymbol"></span>
+-                </div>
+-            </section>
+-            <section class="panel" data-tab="layout" role="tabpanel" aria-labelledby="layout">
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-pagemargins"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-pageorient"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-pagesize"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-printarea"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-pagebreak"></span>
+-                    <span class="btn-slot text x-huge slot-editheader"></span>
+-                    <span class="btn-slot text" id="slot-btn-scale"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-printtitles"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-rtl-sheet"></span>
+-                </div>
+-                <div class="separator long invisible"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot text" id="slot-chk-print-gridlines"></span>
+-                    </div>
+-                    <div class="elset">
+-                        <span class="btn-slot text" id="slot-chk-print-headings"></span>
++                <div class="cgroup" data-caption="셀">
++                    <div class="group small rows3">
++                        <div class="elset">
++                            <span class="btn-slot text" id="slot-btn-cell-ins"></span>
++                        </div>
++                        <div class="elset">
++                            <span class="btn-slot text" id="slot-btn-cell-del"></span>
++                        </div>
++                        <div class="elset">
++                            <span class="btn-slot text" id="slot-btn-cell-format"></span>
++                        </div>
+                     </div>
+                 </div>
+                 <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-img-movefrwd"></span>
+-                    <span class="btn-slot text x-huge" id="slot-img-movebkwd"></span>
+-                    <span class="btn-slot text x-huge" id="slot-img-align"></span>
+-                    <span class="btn-slot text x-huge" id="slot-img-group"></span>
+-                    <span class="btn-slot text x-huge" id="slot-shapes-merge"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-colorschemas"></span>
+-                </div>
+-            </section>
+-            <section class="panel" data-tab="formula" role="tabpanel" aria-labelledby="formula">
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-additional-formula"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-autosum"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-recent"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-financial"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-logical"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-text"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-datetime"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-lookup"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-math"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-more"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-named-range-huge"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot text" id="slot-btn-trace-prec"></span>
+-                    </div>
+-                    <div class="elset">
+-                        <span class="btn-slot text" id="slot-btn-trace-dep"></span>
+-                    </div>
+-                </div>
+-                <div class="group small">
+-                    <div class="elset">
+-                        <span class="btn-slot text" id="slot-btn-remove-arrows"></span>
++                <div class="cgroup" data-caption="편집">
++                    <div class="group small rows3">
++                        <div class="elset">
++                            <span class="btn-slot split" id="slot-btn-formula"></span>
++                        </div>
++                        <div class="elset">
++                            <span class="btn-slot split" id="slot-btn-fill-num"></span>
++                        </div>
++                        <div class="elset">
++                            <span class="btn-slot split" id="slot-btn-clear"></span>
++                        </div>
+                     </div>
+-                    <div class="elset">
+-                        <span class="btn-slot text" id="slot-btn-show-formulas"></span>
++                    <div class="group">
++                        <span class="btn-slot text x-huge" id="slot-btn-sortfilter"></span>
+                     </div>
+-                </div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-watch-window"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-calculate"></span>
+-                </div>
+-            </section>
+-            <section class="panel" data-tab="data" role="tabpanel" aria-labelledby="data">
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-data-from-text"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-data-external-links"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <div class="elset">
++                    <div class="group small" style="display:none">
++                        <span class="btn-slot split slot-sortdesc"></span>
++                        <span class="btn-slot slot-sortasc"></span>
+                         <span class="btn-slot split slot-btn-setfilter"></span>
+-                        <span class="btn-slot slot-sortdesc"></span>
++                        <span class="btn-slot slot-btn-clear-filter"></span>
+                     </div>
+-                    <div class="elset">
+-                        <span class="btn-slot split slot-btn-clear-filter"></span>
+-                        <span class="btn-slot slot-sortasc"></span>
++                    <div class="group">
++                        <span class="btn-slot text x-huge" id="slot-btn-replace"></span>
++                    </div>
++                    <div class="group small" style="display:none">
++                        <span class="btn-slot split" id="slot-btn-named-range"></span>
++                        <span class="btn-slot" id="slot-btn-select-all"></span>
+                     </div>
+                 </div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-custom-sort"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-text-column"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-rem-duplicates"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-data-validation"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-goal-seek"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-solver"></span>
+-                </div>
+-                <div class="separator long"></div>
+-                <div class="group">
+-                    <span class="btn-slot text x-huge" id="slot-btn-group"></span>
+-                    <span class="btn-slot text x-huge" id="slot-btn-ungroup"></span>
+-                </div>
+-                <!--<div class="group">-->
+-                    <!--<div class="elset">-->
+-                        <!--<span class="btn-slot" id="slot-btn-show-details" style="width:auto;"></span>-->
+-                    <!--</div>-->
+-                    <!--<div class="elset">-->
+-                        <!--<span class="btn-slot" id="slot-btn-hide-details" style="width:auto;"></span>-->
+-                    <!--</div>-->
+-                <!--</div>-->
+             </section>
++            <section class="panel" data-tab="ins" role="tabpanel" aria-labelledby="ins"><div class="cgroup" data-caption="표"><div class="group"><span class="btn-slot text x-huge slot-add-pivot" data-clc-cap="피벗\n테이블"></span><span class="btn-slot text x-huge clc-ph" data-cap="추천\n피벗 테이블" data-icon="btn-big-pivot-sum"></span><span class="btn-slot text x-huge" id="slot-btn-instable" data-clc-cap="표"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="일러스트레이션"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-insimage" data-clc-cap="그림"></span><span class="btn-slot text x-huge" id="slot-btn-insshape" data-clc-cap="도형"></span><span class="btn-slot text x-huge clc-ph" data-cap="아이콘" data-icon="btn-smart-art"></span><span class="btn-slot text x-huge clc-ph" data-cap="3D\n모델" data-icon="btn-3d-rotation"></span><span class="btn-slot text x-huge" id="slot-btn-inssmartart" data-clc-cap="SmartArt"></span><span class="btn-slot text x-huge clc-ph" data-cap="스크린샷" data-icon="btn-insertimage"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="차트"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-insrecommend" data-clc-cap="추천\n차트"></span><span class="btn-slot text x-huge" id="slot-btn-inschart" data-clc-cap="차트"></span><span class="btn-slot text x-huge clc-ph" data-cap="피벗\n차트" data-icon="btn-insertchart"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="스파크라인"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-inssparkline" data-clc-cap="스파크라인"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="필터"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-insslicer" data-clc-cap="슬라이서"></span><span class="btn-slot text x-huge clc-ph" data-cap="시간\n표시 막대" data-icon="btn-big-slicer"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="링크"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-inshyperlink" data-clc-cap="링크"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="텍스트"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-instext" data-clc-cap="텍스트\n상자"></span><span class="btn-slot text x-huge slot-editheader" data-clc-cap="머리글/\n바닥글"></span><span class="btn-slot text x-huge" id="slot-btn-instextart" data-clc-cap="WordArt"></span><span class="btn-slot text x-huge clc-ph" data-cap="서명란" data-icon="btn-ic-signature"></span><span class="btn-slot text x-huge clc-ph" data-cap="개체" data-icon="btn-properties"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="기호"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-insequation" data-clc-cap="수식"></span><span class="btn-slot text x-huge" id="slot-btn-inssymbol" data-clc-cap="기호"></span></div></div><div class="group" style="display:none"><span class="btn-slot text x-huge slot-comment"></span></div></section>
++            <section class="panel" data-tab="layout" role="tabpanel" aria-labelledby="layout"><div class="cgroup" data-caption="테마"><div class="group"><span class="btn-slot text x-huge clc-ph" data-cap="테마" data-icon="btn-theme"></span><span class="btn-slot text x-huge" id="slot-btn-colorschemas" data-clc-cap="색"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="페이지 설정"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-pagemargins" data-clc-cap="여백"></span><span class="btn-slot text x-huge" id="slot-btn-pageorient" data-clc-cap="용지\n방향"></span><span class="btn-slot text x-huge" id="slot-btn-pagesize" data-clc-cap="크기"></span><span class="btn-slot text x-huge" id="slot-btn-printarea" data-clc-cap="인쇄\n영역"></span><span class="btn-slot text x-huge" id="slot-btn-pagebreak" data-clc-cap="나누기"></span><span class="btn-slot text x-huge clc-ph" data-cap="배경" data-icon="btn-insertimage"></span><span class="btn-slot text x-huge" id="slot-btn-printtitles" data-clc-cap="인쇄\n제목"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="크기 조정"><div class="group"><span class="btn-slot text" id="slot-btn-scale"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="시트 옵션"><div class="group small"><div class="elset"><span class="btn-slot text" id="slot-chk-print-gridlines"></span></div><div class="elset"><span class="btn-slot text" id="slot-chk-print-headings"></span></div></div></div><div class="separator long"></div><div class="cgroup" data-caption="정렬"><div class="group"><span class="btn-slot text x-huge" id="slot-img-movefrwd" data-clc-cap="앞으로\n가져오기"></span><span class="btn-slot text x-huge" id="slot-img-movebkwd" data-clc-cap="뒤로\n보내기"></span><span class="btn-slot text x-huge clc-ph" data-cap="선택 창" data-icon="btn-select"></span><span class="btn-slot text x-huge" id="slot-img-align" data-clc-cap="맞춤"></span><span class="btn-slot text x-huge" id="slot-img-group" data-clc-cap="그룹화"></span><span class="btn-slot text x-huge clc-ph" data-cap="회전" data-icon="btn-3d-rotation"></span></div></div><div class="group" style="display:none"><span class="btn-slot text x-huge slot-editheader"></span><span class="btn-slot text x-huge" id="slot-btn-rtl-sheet"></span><span class="btn-slot text x-huge" id="slot-shapes-merge"></span></div></section>
++            <section class="panel" data-tab="formula" role="tabpanel" aria-labelledby="formula"><div class="cgroup" data-caption="함수 라이브러리"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-additional-formula" data-clc-cap="함수\n삽입"></span><span class="btn-slot text x-huge" id="slot-btn-autosum" data-clc-cap="자동 합계"></span><span class="btn-slot text x-huge" id="slot-btn-recent" data-clc-cap="최근 사용\n항목"></span><span class="btn-slot text x-huge" id="slot-btn-financial" data-clc-cap="재무"></span><span class="btn-slot text x-huge" id="slot-btn-logical" data-clc-cap="논리"></span><span class="btn-slot text x-huge" id="slot-btn-text" data-clc-cap="텍스트"></span><span class="btn-slot text x-huge" id="slot-btn-datetime" data-clc-cap="날짜 및\n시간"></span><span class="btn-slot text x-huge" id="slot-btn-lookup" data-clc-cap="찾기/참조\n영역"></span><span class="btn-slot text x-huge" id="slot-btn-math" data-clc-cap="수학/삼각"></span><span class="btn-slot text x-huge" id="slot-btn-more" data-clc-cap="함수 더\n보기"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="정의된 이름"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-named-range-huge" data-clc-cap="이름\n관리자"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="수식 분석"><div class="group small"><div class="elset"><span class="btn-slot text" id="slot-btn-trace-prec" data-clc-cap="참조되는 셀 추적"></span></div><div class="elset"><span class="btn-slot text" id="slot-btn-trace-dep" data-clc-cap="참조하는 셀 추적"></span></div></div><div class="group small"><div class="elset"><span class="btn-slot text" id="slot-btn-remove-arrows" data-clc-cap="연결선 제거"></span></div><div class="elset"><span class="btn-slot text" id="slot-btn-show-formulas" data-clc-cap="수식 표시"></span></div></div><div class="group"><span class="btn-slot text x-huge clc-ph" data-cap="오류\n검사" data-icon="btn-big-more"></span><span class="btn-slot text x-huge clc-ph" data-cap="수식\n계산" data-icon="btn-update"></span><span class="btn-slot text x-huge" id="slot-btn-watch-window" data-clc-cap="조사식\n창"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="계산"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-calculate" data-clc-cap="계산\n옵션"></span></div></div></section>
++            <section class="panel" data-tab="data" role="tabpanel" aria-labelledby="data"><div class="cgroup" data-caption="데이터 가져오기 및 변환"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-data-from-text" data-clc-cap="데이터\n가져오기"></span><span class="btn-slot text x-huge clc-ph" data-cap="텍스트/\nCSV에서" data-icon="btn-import-data"></span><span class="btn-slot text x-huge clc-ph" data-cap="웹" data-icon="btn-big-named-range"></span><span class="btn-slot text x-huge clc-ph" data-cap="테이블/\n범위에서" data-icon="btn-inserttable"></span><span class="btn-slot text x-huge clc-ph" data-cap="최근에\n사용한 원본" data-icon="btn-recent"></span><span class="btn-slot text x-huge clc-ph" data-cap="기존\n연결" data-icon="btn-edit-links"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="쿼리 및 연결"><div class="group"><span class="btn-slot text x-huge clc-ph" data-cap="모두 새로\n고침" data-icon="btn-update"></span><span class="btn-slot text x-huge" id="slot-btn-data-external-links" data-clc-cap="연결\n편집"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="정렬 및 필터"><div class="group"><div class="elset"><span class="btn-slot split slot-btn-setfilter"></span><span class="btn-slot slot-sortdesc"></span></div><div class="elset"><span class="btn-slot split slot-btn-clear-filter"></span><span class="btn-slot slot-sortasc"></span></div></div><div class="group"><span class="btn-slot text x-huge" id="slot-btn-custom-sort" data-clc-cap="정렬"></span><span class="btn-slot text x-huge clc-ph" data-cap="고급" data-icon="btn-custom-sort"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="데이터 도구"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-text-column" data-clc-cap="텍스트\n나누기"></span><span class="btn-slot text x-huge clc-ph" data-cap="빠른\n채우기" data-icon="btn-big-select-range"></span><span class="btn-slot text x-huge" id="slot-btn-rem-duplicates" data-clc-cap="중복된\n항목 제거"></span><span class="btn-slot text x-huge" id="slot-btn-data-validation" data-clc-cap="데이터 유효성\n검사"></span><span class="btn-slot text x-huge clc-ph" data-cap="통합" data-icon="btn-big-pivot-sum"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="예측"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-goal-seek" data-clc-cap="목표값\n찾기"></span><span class="btn-slot text x-huge clc-ph" data-cap="예측\n시트" data-icon="btn-recommended-chart"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="분석"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-solver" data-clc-cap="해 찾기"></span></div></div><div class="separator long"></div><div class="cgroup" data-caption="개요"><div class="group"><span class="btn-slot text x-huge" id="slot-btn-group" data-clc-cap="그룹"></span><span class="btn-slot text x-huge" id="slot-btn-ungroup" data-clc-cap="그룹\n해제"></span><span class="btn-slot text x-huge clc-ph" data-cap="부분합" data-icon="btn-subtotals"></span></div></div></section>
+         </section>
+     </section>
+ </section>
+\ No newline at end of file
+diff --git a/apps/spreadsheeteditor/main/app/view/Toolbar.js b/apps/spreadsheeteditor/main/app/view/Toolbar.js
+index 96853eb9..c4ed9267 100644
+--- a/apps/spreadsheeteditor/main/app/view/Toolbar.js
++++ b/apps/spreadsheeteditor/main/app/view/Toolbar.js
+@@ -223,6 +223,7 @@ define([
+             me.btnCopy = new Common.UI.Button({
+                 id          : 'id-toolbar-btn-copy',
+                 cls         : 'btn-toolbar',
++                caption: '복사',
+                 iconCls     : 'toolbar__icon btn-copy',
+                 dataHint: '1',
+                 dataHintDirection: (config.isEditDiagram || config.isEditMailMerge || config.isEditOle) ? 'bottom' : 'top',
+@@ -235,12 +236,13 @@ define([
+ 
+             me.btnPaste = new Common.UI.Button({
+                 id          : 'id-toolbar-btn-paste',
+-                cls         : 'btn-toolbar',
++                cls         : 'btn-toolbar x-huge icon-top',
++                caption: '붙여넣기',
+                 iconCls     : 'toolbar__icon btn-paste',
+                 lock        : [/*_set.editCell,*/ _set.coAuth, _set.lostConnect, _set.editVisibleArea, _set.userProtected, _set.externalChartProtected],
+                 dataHint    : '1',
+-                menu: config.isDesktopApp ? new Common.UI.Menu({items: []}) : false,
+-                split: config.isDesktopApp,
++                menu: false,
++                split: false,
+                 dataHintDirection: (config.isEditDiagram || config.isEditMailMerge || config.isEditOle) ? 'bottom' : 'top',
+                 dataHintTitle: 'V'
+             });
+@@ -288,6 +290,7 @@ define([
+                     me.btnInsertFormula = new Common.UI.Button({
+                         id          : 'id-toolbar-btn-insertformula',
+                         cls         : 'btn-toolbar',
++                        caption: '자동 합계',
+                         iconCls     : 'toolbar__icon btn-formula',
+                         split       : true,
+                         lock        : [_set.editText, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selRangeEdit, _set.lostConnect, _set.coAuth, _set.editVisibleArea, _set.externalChartProtected],
+@@ -509,6 +512,7 @@ define([
+                     me.btnWrap = new Common.UI.Button({
+                         id          : 'id-toolbar-rtn-wrap',
+                         cls         : 'btn-toolbar',
++                        caption: '자동 줄 바꿈',
+                         iconCls     : 'toolbar__icon btn-wrap',
+                         lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.lostConnect, _set.coAuth, _set['FormatCells'], _set.editVisibleArea],
+                         enableToggle: true,
+@@ -520,6 +524,7 @@ define([
+                     me.btnMerge = new Common.UI.Button({
+                         id          : 'id-toolbar-rtn-merge',
+                         cls         : 'btn-toolbar',
++                        caption: '병합하고 가운데 맞춤',
+                         iconCls     : 'toolbar__icon btn-merge-and-center',
+                         enableToggle: true,
+                         allowDepress: true,
+@@ -597,7 +602,8 @@ define([
+ 
+                     me.btnTableTemplate = new Common.UI.Button({
+                         id          : 'id-toolbar-btn-ttempl',
+-                        cls         : 'btn-toolbar',
++                        cls         : 'btn-toolbar x-huge icon-top',
++                        caption: '표\n서식',
+                         iconCls     : 'toolbar__icon btn-menu-table',
+                         lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.lostConnect, _set.coAuth, _set.ruleFilter, _set.multiselect, _set.cantModifyFilter, _set.wsLock, _set.editVisibleArea],
+                         menu        : new Common.UI.Menu({
+@@ -850,6 +856,7 @@ define([
+                 me.btnCut = new Common.UI.Button({
+                     id: 'id-toolbar-btn-cut',
+                     cls: 'btn-toolbar',
++                    caption: '잘라내기',
+                     iconCls: 'toolbar__icon btn-cut',
+                     lock: [_set.coAuth, _set.lostConnect, _set.disableOnStart, _set.userProtected],
+                     dataHint: '1',
+@@ -876,7 +883,8 @@ define([
+ 
+                 me.btnReplace = new Common.UI.Button({
+                     id: 'id-toolbar-btn-replace',
+-                    cls: 'btn-toolbar',
++                    cls: 'btn-toolbar x-huge icon-top',
++                    caption: '찾기\u00a0및\n선택',
+                     iconCls: 'toolbar__icon btn-replace',
+                     lock: [_set.disableOnStart],
+                     dataHint: '1',
+@@ -1215,6 +1223,7 @@ define([
+                 me.btnMerge = new Common.UI.Button({
+                     id          : 'id-toolbar-rtn-merge',
+                     cls         : 'btn-toolbar',
++                    caption: '병합하고 가운데 맞춤',
+                     iconCls     : 'toolbar__icon btn-merge-and-center',
+                     enableToggle: true,
+                     allowDepress: true,
+@@ -1286,6 +1295,7 @@ define([
+                 me.btnWrap = new Common.UI.Button({
+                     id          : 'id-toolbar-rtn-wrap',
+                     cls         : 'btn-toolbar',
++                    caption: '자동 줄 바꿈',
+                     iconCls     : 'toolbar__icon btn-wrap',
+                     lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.lostConnect, _set.coAuth, _set['FormatCells'], _set.userProtected],
+                     enableToggle: true,
+@@ -1540,7 +1550,8 @@ define([
+ 
+                 me.btnTableTemplate = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-ttempl',
+-                    cls         : 'btn-toolbar',
++                    cls         : 'btn-toolbar x-huge icon-top',
++                    caption: '표\n서식',
+                     iconCls     : 'toolbar__icon btn-menu-table',
+                     lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.lostConnect, _set.coAuth, _set.ruleFilter, _set.multiselect, _set.cantModifyFilter, _set.wsLock, _set.userProtected],
+                     menu        : new Common.UI.Menu({
+@@ -1592,6 +1603,13 @@ define([
+                                 parseFloat(itemEl.css('border-left-width')) + parseFloat(itemEl.css('border-right-width')));
+ 
+                             var columnCount = 6;
++                            if (cmp.clcAlignEl) {
++                                menu.menuAlignEl = cmp.clcAlignEl;
++                                menu.menuAlign = 'tl-bl';
++                                menu.setOffset(0);
++                                menu.cmpEl.css({'width': Math.min(Math.ceil(columnCount * (itemWidth + itemMargin) + 40), Common.Utils.innerWidth()), 'min-height': 0});
++                                return;
++                            }
+                             menu.menuAlignEl = cmp.cmpEl;
+ 
+                             menu.menuAlign = 'tl-tl';
+@@ -1728,6 +1746,7 @@ define([
+                 me.btnInsertFormula = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-insertformula',
+                     cls         : 'btn-toolbar',
++                    caption: '자동 합계',
+                     iconCls     : 'toolbar__icon btn-formula',
+                     split       : true,
+                     lock        : [_set.editText, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.selRangeEdit, _set.lostConnect, _set.coAuth, _set.userProtected],
+@@ -1805,6 +1824,7 @@ define([
+                 me.btnFillNumbers = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-fill-num',
+                     cls         : 'btn-toolbar',
++                    caption: '채우기',
+                     iconCls     : 'toolbar__icon btn-fill',
+                     lock        : [_set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.lostConnect, _set.coAuth, _set.selRangeEdit, _set.wsLock],
+                     menu        : new Common.UI.Menu({
+@@ -1842,6 +1862,7 @@ define([
+                 me.btnClearStyle = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-clear',
+                     cls         : 'btn-toolbar',
++                    caption: '지우기',
+                     iconCls     : 'toolbar__icon btn-clearstyle',
+                     lock        : [_set.lostConnect, _set.coAuth, _set.selRangeEdit, _set.selSlicer, _set.userProtected],
+                     menu        : new Common.UI.Menu({
+@@ -1883,6 +1904,7 @@ define([
+                 me.btnCopyStyle = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-copystyle',
+                     cls         : 'btn-toolbar',
++                    caption: '서식 복사',
+                     iconCls     : 'toolbar__icon btn-copystyle',
+                     lock        : [_set.editCell, _set.lostConnect, _set.coAuth, _set.selChart, _set.selSlicer],
+                     enableToggle: true,
+@@ -1893,6 +1915,7 @@ define([
+                 me.btnAddCell = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-addcell',
+                     cls         : 'btn-toolbar',
++                    caption: '삽입',
+                     iconCls     : 'toolbar__icon btn-addcell',
+                     lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.itemsDisabled, _set.lostConnect, _set.coAuth, _set.userProtected],
+                     menu        : new Common.UI.Menu({
+@@ -1930,6 +1953,7 @@ define([
+                 me.btnDeleteCell = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-delcell',
+                     cls         : 'btn-toolbar',
++                    caption: '삭제',
+                     iconCls     : 'toolbar__icon btn-delcell',
+                     lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.itemsDisabled, _set.lostConnect, _set.coAuth, _set.userProtected],
+                     menu        : new Common.UI.Menu({
+@@ -1966,7 +1990,7 @@ define([
+ 
+                 me.btnFormatCell = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-formatcell',
+-                    cls         : 'btn-toolbar x-huge icon-top',
++                    cls         : 'btn-toolbar',
+                     iconCls     : 'toolbar__icon btn-menu-cell',
+                     lock        : [_set.editCell, _set.selRangeEdit, _set.lostConnect, _set.coAuth],
+                     caption     : me.textCellFormat,
+@@ -1981,9 +2005,31 @@ define([
+                     label: me.tipFormatCell
+                 };
+ 
++                me.btnSortFilter = new Common.UI.Button({
++                    id          : 'id-toolbar-btn-sortfilter',
++                    cls         : 'btn-toolbar x-huge icon-top',
++                    iconCls     : 'toolbar__icon btn-sort-down',
++                    caption     : '정렬\u00a0및\n필터',
++                    lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.lostConnect, _set.coAuth, _set.userProtected],
++                    menu        : new Common.UI.Menu({
++                        items: [
++                            { caption: '텍스트 오름차순 정렬', value: 'asc', iconCls: 'menu__icon btn-sort-down' },
++                            { caption: '텍스트 내림차순 정렬', value: 'desc', iconCls: 'menu__icon btn-sort-up' },
++                            { caption: '사용자 지정 정렬...', value: 'custom', iconCls: 'menu__icon btn-custom-sort' },
++                            { caption: '--' },
++                            { caption: '필터', value: 'filter', iconCls: 'menu__icon btn-autofilter' },
++                            { caption: '지우기', value: 'clear', iconCls: 'menu__icon btn-clear-filter' }
++                        ]
++                    }),
++                    dataHint    : '1',
++                    dataHintDirection: 'bottom',
++                    dataHintOffset: 'small'
++                });
++
+                 me.btnCondFormat = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-condformat',
+-                    cls         : 'btn-toolbar',
++                    cls         : 'btn-toolbar x-huge icon-top',
++                    caption: '조건부\n서식',
+                     iconCls     : 'toolbar__icon btn-cond-format',
+                     lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.lostConnect, _set.coAuth, _set['FormatCells'], _set.userProtected],
+                     menu        : true,
+@@ -1993,6 +2039,17 @@ define([
+                     dataHintOffset: '0, -6'
+                 });
+ 
++                me.btnClcCellStyle = new Common.UI.Button({
++                    id          : 'id-toolbar-btn-clc-cellstyle',
++                    cls         : 'btn-toolbar x-huge icon-top',
++                    caption     : '셀\n스타일',
++                    iconCls     : 'toolbar__icon btn-styles',
++                    lock        : [_set.editCell, _set.selChart, _set.selChartText, _set.selShape, _set.selShapeText, _set.selImage, _set.selSlicer, _set.lostConnect, _set.coAuth, _set['FormatCells'], _set.userProtected],
++                    dataHint    : '1',
++                    dataHintDirection: 'bottom',
++                    dataHintOffset: '0, -6'
++                });
++
+                 me.btnColorSchemas = new Common.UI.Button({
+                     id          : 'id-toolbar-btn-colorschemas',
+                     cls         : 'btn-toolbar x-huge icon-top',
+@@ -2466,7 +2523,7 @@ define([
+                     me.btnAlignMiddle, me.btnAlignBottom, me.btnWrap, me.btnTextOrient, me.btnBackColor, me.btnInsertTable,
+                     me.btnMerge, me.btnTextDir, me.btnInsertFormula, me.btnNamedRange, me.btnFillNumbers, me.btnIncDecimal, me.btnInsertShape, me.btnInsertSmartArt, me.btnInsertEquation, me.btnInsertSymbol, me.btnInsertSlicer,
+                     me.btnInsertText, me.btnInsertTextArt, me.btnSortUp, me.btnSortDown, me.btnSetAutofilter, me.btnClearAutofilter,
+-                    me.btnTableTemplate, me.btnCellStyle, me.btnPercentStyle, me.btnCommaStyle, me.btnCurrencyStyle, me.btnDecDecimal, me.btnAddCell, me.btnDeleteCell, me.btnFormatCell, me.btnCondFormat,
++                    me.btnTableTemplate, me.btnCellStyle, me.btnClcCellStyle, me.btnPercentStyle, me.btnCommaStyle, me.btnCurrencyStyle, me.btnDecDecimal, me.btnAddCell, me.btnDeleteCell, me.btnFormatCell, me.btnCondFormat,
+                     me.cmbNumberFormat, me.btnBorders, me.btnInsertImage, me.btnInsertHyperlink,
+                     me.btnInsertChart, me.btnInsertChartRecommend, me.btnColorSchemas, me.btnInsertSparkline,
+                     me.btnCopy, me.btnPaste, me.btnCut, me.btnSelectAll, me.btnReplace, me.listStyles, me.btnPrint,
+@@ -2687,6 +2744,21 @@ define([
+             _injectComponent('#slot-shapes-merge',      this.btnShapesMerge);
+             _injectComponent('#slot-btn-scale',         this.btnScale);
+             _injectComponent('#slot-btn-condformat',    this.btnCondFormat);
++            _injectComponent('#slot-btn-sortfilter',    this.btnSortFilter);
++            _injectComponent('#slot-btn-clc-cellstyle', this.btnClcCellStyle);
++            if (this.btnClcCellStyle && this.btnClcCellStyle.rendered && this.listStyles) {
++                var clcMe = this;
++                this.btnClcCellStyle.$el.find('.caption').append('<i class="caret"></i>');
++                this.btnClcCellStyle.on('click', function () {
++                    var ls = clcMe.listStyles;
++                    if (!ls || !ls.openButton) return;
++                    ls.clcAlignEl = clcMe.btnClcCellStyle.$el;
++                    setTimeout(function () {
++                        var b = ls.openButton.$el.find('button').first();
++                        (b.length ? b : ls.openButton.$el).trigger('click');
++                    }, 0);
++                });
++            }
+             _injectComponent('#slot-btn-visible-area',  this.btnVisibleArea);
+             _injectComponent('#slot-btn-visible-area-close',  this.btnVisibleAreaClose);
+             _injectComponent('#slot-btn-formatting',  this.btnTextFormatting);
+diff --git a/apps/spreadsheeteditor/main/app/view/ViewTab.js b/apps/spreadsheeteditor/main/app/view/ViewTab.js
+index accff1cb..8d586926 100644
+--- a/apps/spreadsheeteditor/main/app/view/ViewTab.js
++++ b/apps/spreadsheeteditor/main/app/view/ViewTab.js
+@@ -50,24 +50,28 @@ define([
+     Common.enumLock.compactMode = 'compact-mode';
+ 
+     SSE.Views.ViewTab = Common.UI.BaseView.extend(_.extend((function(){
++        var ph = function (cap, icon) { return '<span class="btn-slot text x-huge clc-ph" data-cap="' + cap + '" data-icon="' + icon + '"></span>'; };
+         var template = '<section class="panel" data-tab="view" role="tabpanel" aria-labelledby="view">' +
+-            '<div class="group sheet-views">' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-sheet-view"></span>' +
++            '<div class="cgroup" data-caption="통합 문서 보기">' +
++                '<div class="group doc-preview">' +
++                    '<span class="btn-slot text x-huge" id="slot-btn-view-normal" data-clc-cap="기본"></span>' +
++                    '<span class="btn-slot text x-huge" id="slot-btn-view-pagebreak" data-clc-cap="페이지 나누기\\n미리 보기"></span>' +
++                    ph('페이지\\n레이아웃', 'btn-pagesize') + ph('사용자 지정\\n보기', 'btn-big-sheet-view') +
++                '</div>' +
+             '</div>' +
+-            '<div class="group sheet-views small">' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-createview"></span>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="표시">' +
++                '<div class="group small sheet-formula">' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-gridlines"></span></div>' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-formula"></span></div>' +
+                 '</div>' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-closeview"></span>' +
++                '<div class="group small sheet-gridlines">' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-heading"></span></div>' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-zeros"></span></div>' +
+                 '</div>' +
+             '</div>' +
+-            '<div class="separator long sheet-views"></div>' +
+-            '<div class="group doc-preview">' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-view-normal"></span>' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-view-pagebreak"></span>' +
+-            '</div>' +
+-            '<div class="separator long doc-preview"></div>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="확대/축소">' +
+             '<div class="group small">' +
+                 '<div class="elset" style="display: flex;">' +
+                     '<span class="btn-slot" id="slot-field-zoom" style="flex-grow: 1;"></span>' +
+@@ -76,59 +80,46 @@ define([
+                     '<span class="btn-slot text font-size-normal" id="slot-lbl-zoom" style="text-align: center;margin-top: 4px;"></span>' +
+                 '</div>' +
+             '</div>' +
+-            '<div class="separator long"></div>' +
+-            '<div class="group">' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-interface-theme"></span>' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-dark-document"></span>' +
+             '</div>' +
+-            '<div class="separator long separator-theme"></div>' +
+-            '<div class="group sheet-freeze">' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-freeze"></span>' +
+-            '</div>' +
+-            '<div class="separator long sheet-freeze"></div>' +
+-            '<div class="group small sheet-formula">' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-formula"></span>' +
+-                '</div>' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-heading"></span>' +
++            '<div class="separator long"></div>' +
++            '<div class="cgroup" data-caption="창">' +
++                '<div class="group sheet-freeze">' +
++                    ph('새 창', 'btn-big-sheet-view') + ph('모두\\n정렬', 'btn-img-align') +
++                    '<span class="btn-slot text x-huge" id="slot-btn-freeze" data-clc-cap="틀\\n고정"></span>' +
++                    ph('나누기', 'btn-pagebreak') + ph('숨기기', 'btn-big-more') +
+                 '</div>' +
+             '</div>' +
+-            '<div class="group small sheet-gridlines">' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-gridlines"></span>' +
++            '<div class="separator long macro"></div>' +
++            '<div class="cgroup" data-caption="매크로">' +
++                '<div class="group macro">' +
++                    '<span class="btn-slot text x-huge" id="slot-btn-macros"></span>' +
+                 '</div>' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-zeros"></span>' +
++                '<div class="group small macro">' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-btn-macro-start" style="text-align: center;"></span></div>' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-btn-macro-pause" style="text-align: center;"></span></div>' +
+                 '</div>' +
+             '</div>' +
+-            '<div class="separator long separator-formula"></div>' +
+-            '<div class="group small">' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-toolbar"></span>' +
+-                '</div>' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-statusbar"></span>' +
++            '<div class="separator long sheet-views"></div>' +
++            '<div class="cgroup" data-caption="시트 보기">' +
++                '<div class="group sheet-views"><span class="btn-slot text x-huge" id="slot-btn-sheet-view"></span></div>' +
++                '<div class="group sheet-views small">' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-createview"></span></div>' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-closeview"></span></div>' +
+                 '</div>' +
+             '</div>' +
+-            '<div class="group small">' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-leftmenu"></span>' +
+-                '</div>' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-chk-rightmenu"></span>' +
++            '<div class="separator long separator-theme"></div>' +
++            '<div class="cgroup" data-caption="화면 설정">' +
++                '<div class="group">' +
++                    '<span class="btn-slot text x-huge" id="slot-btn-interface-theme"></span>' +
++                    '<span class="btn-slot text x-huge" id="slot-btn-dark-document"></span>' +
+                 '</div>' +
+-            '</div>' +
+-            '<div class="separator long macro"></div>' +
+-            '<div class="group macro">' +
+-                '<span class="btn-slot text x-huge" id="slot-btn-macros"></span>' +
+-            '</div>' +
+-            '<div class="group small macro">' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-btn-macro-start" style="text-align: center;"></span>' +
++                '<div class="group small">' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-toolbar"></span></div>' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-statusbar"></span></div>' +
+                 '</div>' +
+-                '<div class="elset">' +
+-                    '<span class="btn-slot text" id="slot-btn-macro-pause" style="text-align: center;"></span>' +
++                '<div class="group small">' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-leftmenu"></span></div>' +
++                    '<div class="elset"><span class="btn-slot text" id="slot-chk-rightmenu"></span></div>' +
+                 '</div>' +
+             '</div>' +
+         '</section>';
+@@ -653,7 +644,7 @@ define([
+                     }
+ 
+                     var value = Common.UI.LayoutManager.getInitValue('leftMenu');
+-                    value = (value!==undefined) ? !value : false;
++                    value = (value!==undefined) ? !value : true; // Clocell: 엑셀처럼 왼쪽 패널 기본 숨김
+                     me.chLeftMenu.setValue(!Common.localStorage.getBool("sse-hidden-leftmenu", value));
+ 
+                     value = Common.UI.LayoutManager.getInitValue('rightMenu');
+diff --git a/apps/spreadsheeteditor/main/app/view/Viewport.js b/apps/spreadsheeteditor/main/app/view/Viewport.js
+index 1c1a80e0..5901b0cd 100644
+--- a/apps/spreadsheeteditor/main/app/view/Viewport.js
++++ b/apps/spreadsheeteditor/main/app/view/Viewport.js
+@@ -203,7 +203,7 @@ define([
+ 
+         applyCommonMode: function() {
+             var value = Common.UI.LayoutManager.getInitValue('leftMenu');
+-            value = (value!==undefined) ? !value : false;
++            value = (value!==undefined) ? !value : true; // Clocell: 엑셀처럼 왼쪽 패널 기본 숨김
+             Common.localStorage.getBool("sse-hidden-leftmenu", value) && SSE.getController('LeftMenu').getView('LeftMenu').hide();
+         },
+ 
+diff --git a/apps/spreadsheeteditor/main/locale/ko.json b/apps/spreadsheeteditor/main/locale/ko.json
+index 7a29f0eb..28cecac9 100644
+--- a/apps/spreadsheeteditor/main/locale/ko.json
++++ b/apps/spreadsheeteditor/main/locale/ko.json
+@@ -1106,7 +1106,7 @@
+   "Common.Views.PluginPanel.textHidePanel": "플러그인 축소",
+   "Common.Views.PluginPanel.textLoading": "불러오는 중",
+   "Common.Views.PluginPanel.textUndock": "플러그인 고정 해제",
+-  "Common.Views.Plugins.groupCaption": "플러그인",
++  "Common.Views.Plugins.groupCaption": "클로드",
+   "Common.Views.Plugins.strPlugins": "플러그인",
+   "Common.Views.Plugins.textBackgroundPlugins": "백그라운드 플러그인",
+   "Common.Views.Plugins.textClosePanel": "플러그 인 닫기",
+@@ -5080,7 +5080,7 @@
+   "SSE.Views.Toolbar.textSubSuperscript": "첨자/위에 쓴",
+   "SSE.Views.Toolbar.textSuperscript": "위에 쓴",
+   "SSE.Views.Toolbar.textTabChart": "차트 디자인",
+-  "SSE.Views.Toolbar.textTabCollaboration": "협업",
++  "SSE.Views.Toolbar.textTabCollaboration": "검토",
+   "SSE.Views.Toolbar.textTabColor": "탭 색상",
+   "SSE.Views.Toolbar.textTabData": "데이터",
+   "SSE.Views.Toolbar.textTabDraw": "그리기",
+@@ -5088,7 +5088,7 @@
+   "SSE.Views.Toolbar.textTabFormula": "수식",
+   "SSE.Views.Toolbar.textTabHome": "홈",
+   "SSE.Views.Toolbar.textTabInsert": "삽입",
+-  "SSE.Views.Toolbar.textTabLayout": "레이아웃",
++  "SSE.Views.Toolbar.textTabLayout": "페이지 레이아웃",
+   "SSE.Views.Toolbar.textTabProtect": "보호",
+   "SSE.Views.Toolbar.textTabSparkline": "스파크라인",
+   "SSE.Views.Toolbar.textTabTableDesign": "표 디자인",
+@@ -5324,7 +5324,7 @@
+   "SSE.Views.ViewTab.textFreezeCol": "첫 번째 열 고정",
+   "SSE.Views.ViewTab.textFreezeRow": "첫 번째 행 고정",
+   "SSE.Views.ViewTab.textGridlines": "눈금선",
+-  "SSE.Views.ViewTab.textHeadings": "제목",
++  "SSE.Views.ViewTab.textHeadings": "머리글",
+   "SSE.Views.ViewTab.textInterfaceTheme": "인터페이스 테마",
+   "SSE.Views.ViewTab.textLeftMenu": "왼쪽 패널",
+   "SSE.Views.ViewTab.textLine": "선",
+@@ -5382,4 +5382,4 @@
+   "SSE.Views.WBProtection.txtSheetUnlockTitle": "시트 보호해제",
+   "SSE.Views.WBProtection.txtWBUnlockDescription": "통합 문서 보호를 해제하려면 비밀번호를 입력하세요.",
+   "SSE.Views.WBProtection.txtWBUnlockTitle": "통합 문서 보호 잠금 해제"
+-}
++}
+\ No newline at end of file
+diff --git a/apps/spreadsheeteditor/main/resources/less/app.less b/apps/spreadsheeteditor/main/resources/less/app.less
+index 8764b1c2..329383cf 100644
+--- a/apps/spreadsheeteditor/main/resources/less/app.less
++++ b/apps/spreadsheeteditor/main/resources/less/app.less
+@@ -246,3 +246,4 @@
+         --doc-placeholder-grid-fill: var(--background-pane);
+     }
+ }
++@import "clocell.less";
+diff --git a/apps/spreadsheeteditor/main/resources/less/clocell.less b/apps/spreadsheeteditor/main/resources/less/clocell.less
+new file mode 100644
+index 00000000..b712090c
+--- /dev/null
++++ b/apps/spreadsheeteditor/main/resources/less/clocell.less
+@@ -0,0 +1,264 @@
++// Clocell: 엑셀식 리본 (그룹 이름 표시)
++// 툴바 패널은 display:table, 그룹은 table-cell 구조라 묶음(cgroup)도 table-cell로 둔다.
++:root, body {
++  --toolbar-height-controls: 100px !important;
++}
++.toolbar .box-panels .panel .cgroup {
++  display: table-cell;
++  position: relative;
++  vertical-align: top;
++  white-space: nowrap;
++  font-size: 0;
++  padding: 2px 0 18px 0;
++}
++.toolbar .box-panels .panel .cgroup::after {
++  content: attr(data-caption);
++  position: absolute;
++  left: 0;
++  right: 0;
++  bottom: 2px;
++  text-align: center;
++  font-size: 11px;
++  line-height: 14px;
++  color: var(--text-secondary, #707070);
++  pointer-events: none;
++}
++.toolbar .box-panels .panel .cgroup > .group {
++  display: inline-block;
++  vertical-align: top;
++}
++.toolbar .box-panels .panel .cgroup > .group.field-styles {
++  vertical-align: top;
++}
++.toolbar .box-panels .panel .cgroup > .separator {
++  display: none;
++}
++// 클립보드: 잘라내기/복사/서식 복사 세 줄
++.toolbar .box-panels .panel .cgroup .group.rows3 .elset {
++  height: 17px;
++  margin-top: 0;
++}
++.toolbar .box-panels .panel .cgroup .group.rows3 .elset .btn-toolbar {
++  height: 17px;
++  line-height: 17px;
++}
++// 묶음 안 버튼은 글자 길이만큼 넓게
++.toolbar .box-panels .panel .cgroup .group.rows3 .btn-slot,
++.toolbar .box-panels .panel .cgroup .btn-slot.x-huge {
++  width: auto !important;
++}
++.toolbar .box-panels .panel .cgroup .group.rows3 .elset {
++  display: block;
++  white-space: nowrap;
++}
++.toolbar .box-panels .panel .cgroup .group.rows3 .btn-slot + .btn-slot {
++  margin-left: 2px;
++}
++// 큰 버튼: 아이콘 위 + 글자 아래, 그룹 높이 꽉 채우기
++.toolbar .box-panels .panel .cgroup .btn-slot.x-huge .btn-toolbar.x-huge {
++  height: 60px;
++  min-width: 44px;
++}
++// 셀 스타일 목록: 위로 잘리지 않게 위쪽에 맞춤
++.toolbar .box-panels .panel .cgroup > .group.field-styles {
++  height: 52px !important;
++  margin-top: 0;
++  position: relative;
++  top: 0;
++}
++// 큰 버튼인데 큰 아이콘이 없는 것(붙여넣기·조건부 서식·표 서식·삽입·삭제·찾기): 작은 아이콘을 키워서 표시
++.toolbar .box-panels .panel[data-tab="home"] .cgroup .btn-toolbar.x-huge .icon.toolbar__icon:not(.btn-menu-cell),
++.toolbar .box-panels .panel[data-tab="clchelp"] .cgroup .btn-toolbar.x-huge .icon.toolbar__icon:not(.btn-menu-cell) {
++  width: 20px !important;
++  height: 20px !important;
++  min-width: 20px;
++  display: block;
++  margin: 3px auto 10px;
++  transform: scale(1.3);
++  transform-origin: center top;
++  visibility: visible !important;
++  opacity: 1;
++}
++// 분할형 큰 버튼(붙여넣기): 위 아이콘 칸 + 아래 글자 칸
++.toolbar .box-panels .panel .cgroup .btn-group.x-huge.split.icon-top {
++  display: inline-flex;
++  flex-direction: column;
++  align-items: stretch;
++  height: 52px;
++  min-width: 46px;
++}
++.toolbar .box-panels .panel .cgroup .btn-group.x-huge.split.icon-top > .btn.inner-box-icon {
++  height: 30px;
++  width: 100%;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++}
++.toolbar .box-panels .panel .cgroup .btn-group.x-huge.split.icon-top > .btn.inner-box-icon .icon {
++  width: 20px !important;
++  height: 20px !important;
++  display: block;
++  transform: scale(1.35);
++}
++.toolbar .box-panels .panel .cgroup .btn-group.x-huge.split.icon-top > .btn.inner-box-caption {
++  height: 22px;
++  width: 100%;
++}
++// 큰 버튼에 작은 아이콘을 쓸 때는 작은 아이콘 그림판(스프라이트)을 쓰게 강제
++.toolbar .box-panels .panel[data-tab="home"] .cgroup .x-huge .toolbar__icon:not(.btn-menu-cell),
++.toolbar .box-panels .panel[data-tab="clchelp"] .cgroup .x-huge .toolbar__icon:not(.btn-menu-cell) {
++  background-image: var(--sprite-button-small-100, url(../img/v2/iconssmall.png)) !important;
++  background-size: var(--sprite-button-small-width, 40px) auto !important;
++}
++@media (min-resolution: 1.2dppx) {
++  .toolbar .box-panels .panel[data-tab="home"] .cgroup .x-huge .toolbar__icon:not(.btn-menu-cell),
++.toolbar .box-panels .panel[data-tab="clchelp"] .cgroup .x-huge .toolbar__icon:not(.btn-menu-cell) {
++    background-image: var(--sprite-button-small-200, url(../img/v2/iconssmall@2x.png)) !important;
++  }
++}
++// 엑셀처럼 버튼 사이 얇은 구분선
++.toolbar .box-panels .panel .cgroup .xl-sep {
++  display: inline-block;
++  width: 1px;
++  height: 18px;
++  margin: 1px 5px;
++  vertical-align: middle;
++  background: var(--border-toolbar, #dcdcdc);
++}
++.toolbar .box-panels .panel .cgroup .btn-slot.xl-cap {
++  width: auto !important;
++}
++
++// 셀 스타일 목록 상자는 숨기고, 큰 "셀 스타일" 버튼이 그 목록을 연다
++.toolbar .box-panels .panel .cgroup > .group.field-styles.clc-hidden-styles,
++.toolbar .clc-hidden-styles {
++  width: 0 !important;
++  min-width: 0 !important;
++  height: 0 !important;
++  overflow: hidden !important;
++  padding: 0 !important;
++  margin: 0 !important;
++  border: 0 !important;
++}
++// 셀 그룹: 삽입/삭제/서식 세 줄 (엑셀처럼)
++.toolbar .box-panels .panel .cgroup .group.rows3 .btn-slot.text .btn-toolbar .caption {
++  padding-left: 3px;
++}
++// 큰 버튼 두 줄 글자: 아이콘과 겹치지 않게
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top {
++  display: inline-flex !important;
++  flex-direction: column;
++  align-items: center;
++  justify-content: flex-start;
++  padding: 0 2px;
++}
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top .inner-box-caption,
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top > .caption {
++  height: auto !important;
++  line-height: 13px !important;
++  padding: 0 2px !important;
++  justify-content: center;
++}
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top .caption {
++  white-space: pre !important;
++  line-height: 13px !important;
++  max-height: 28px !important;
++  text-align: center;
++  font-size: 11px;
++}
++// 툴바 오른쪽 돋보기 숨김 (엑셀처럼 맨 위 검색창 사용)
++#slot-btn-search { display: none !important; }
++
++// 맨 위 제목 표시줄: 파일 이름 - Clocell, 오른쪽 검색창 (엑셀처럼)
++#box-document-title .clc-title-suffix {
++  position: absolute;
++  top: 50%;
++  transform: translateY(-50%);
++  font-size: 12px;
++  white-space: nowrap;
++  pointer-events: none;
++  opacity: .8;
++}
++#box-document-title .clc-search {
++  position: absolute;
++  top: 50%;
++  transform: translateY(-50%);
++  right: 190px;
++  display: flex;
++  align-items: center;
++  height: 24px;
++  width: 300px;
++  border: 1px solid rgba(43, 42, 39, .25);
++  border-radius: 4px;
++  background: #fff;
++  z-index: 5;
++}
++@media (max-width: 1100px) { #box-document-title .clc-search { width: 180px; } }
++#box-document-title .clc-search input {
++  border: 0;
++  outline: 0;
++  background: transparent;
++  width: 100%;
++  height: 22px;
++  padding: 0 8px 0 28px;
++  font-size: 12px;
++  color: #2B2A27;
++}
++#box-document-title .clc-search input::placeholder { color: #8a877f; }
++#box-document-title .clc-search .clc-search-ico {
++  position: absolute;
++  left: 9px; top: 5px;
++  width: 11px; height: 11px;
++  border: 1.5px solid #6b6963;
++  border-radius: 50%;
++  pointer-events: none;
++}
++#box-document-title .clc-search .clc-search-ico::after {
++  content: '';
++  position: absolute;
++  width: 5px; height: 1.5px;
++  background: #6b6963;
++  right: -5px; bottom: -2px;
++  transform: rotate(45deg);
++}
++
++.toolbar .box-panels .panel .cgroup .btn-group.x-huge.split.icon-top { height: 60px; }
++// 큰 버튼 ▾ 는 둘째 줄 글자 옆에 (엑셀처럼)
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top .inner-box-caption {
++  display: flex !important;
++  flex-direction: row !important;
++  flex-wrap: nowrap !important;
++  align-items: flex-end !important;
++  justify-content: center !important;
++  width: auto !important;
++}
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top .inner-box-caption .caption { max-width: none !important; }
++.toolbar .box-panels .panel .cgroup .btn-toolbar.x-huge.icon-top .caret {
++  margin: 0 0 4px 3px !important;
++  flex: 0 0 auto;
++}
++
++// 왼쪽 위 홈 버튼 자리에 클로셀 아이콘 (엑셀의 초록 X 자리)
++#box-document-title #slot-btn-dt-home .icon,
++#box-document-title #slot-btn-dt-home .toolbar__icon {
++  background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22256%22 height=%22256%22 viewBox=%220 0 256 256%22%3E%3Crect x=%228%22 y=%228%22 width=%22240%22 height=%22240%22 rx=%2256%22 fill=%22%23D97757%22/%3E%3Cpath d=%22M176 82A66 66 0 1 0 176 174%22 fill=%22none%22 stroke=%22%23F5F3EE%22 stroke-width=%2234%22 stroke-linecap=%22round%22/%3E%3Crect x=%22152%22 y=%22110%22 width=%2240%22 height=%2240%22 rx=%229%22 fill=%22%232B2A27%22/%3E%3C/svg%3E") !important;
++  background-position: center !important;
++  background-size: 18px 18px !important;
++  background-repeat: no-repeat !important;
++  filter: none !important;
++}
++#box-document-title #slot-btn-dt-home .icon::before,
++#box-document-title #slot-btn-dt-home .icon::after { display: none !important; }
++#box-document-title #slot-btn-dt-home svg.icon use { display: none; }
++// 검토 탭 맞춤법 검사: 작은 아이콘을 키워서
++.toolbar .box-panels .panel #slot-btn-clc-spell .toolbar__icon {
++  background-image: var(--sprite-button-small-100, url(../img/v2/iconssmall.png)) !important;
++  background-size: var(--sprite-button-small-width, 40px) auto !important;
++  width: 20px !important; height: 20px !important; min-width: 20px;
++  display: block; margin: 3px auto 10px; transform: scale(1.3); transform-origin: center top;
++}
++@media (min-resolution: 1.2dppx) {
++  .toolbar .box-panels .panel #slot-btn-clc-spell .toolbar__icon {
++    background-image: var(--sprite-button-small-200, url(../img/v2/iconssmall@2x.png)) !important;
++  }
++}
+diff --git a/build/spreadsheeteditor.json b/build/spreadsheeteditor.json
+index fa4cee46..2c7f69cd 100644
+--- a/build/spreadsheeteditor.json
++++ b/build/spreadsheeteditor.json
+@@ -1,7 +1,7 @@
+ {
+     "name": "spreadsheeteditor",
+     "version": "4.3.0",
+-    "build": 903,
++    "build": 928,
+     "homepage": "http://www.onlyoffice.com",
+     "private": true,
+     "main": {
+@@ -103,7 +103,7 @@
+                 }
+             },
+             "postload": {
+-                "options":{
++                "options": {
+                     "baseUrl": "../apps/",
+                     "optimize": "none",
+                     "name": "../apps/spreadsheeteditor/main/app_pack.js",
