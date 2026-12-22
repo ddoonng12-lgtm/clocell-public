@@ -1,0 +1,79 @@
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/PhoneticInfo.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/PhoneticInfo.cpp
+index 01f7de1..3f9f977 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/PhoneticInfo.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/PhoneticInfo.cpp
+@@ -56,6 +56,20 @@ BaseObjectPtr PhoneticInfo::clone()
+ void PhoneticInfo::readFields(CFRecord& record)
+ {
+ 	record >> phs >> sqref;
++	// clocell: 윗주 표시(ph) 셀 위치를 시트 정보에 기록 -> xlsx <c ph="1">
++	GlobalWorkbookInfoPtr gi = record.getGlobalWorkbookInfo();
++	if (gi && gi->current_sheet > 0 && gi->current_sheet <= gi->sheets_info.size())
++	{
++		GlobalWorkbookInfo::_sheet_info & si = gi->sheets_info[gi->current_sheet - 1];
++		size_t total = 0;
++		for (size_t i = 0; i < sqref.rgrefs.size(); i++)
++		{
++			const Ref8U & r = sqref.rgrefs[i];
++			for (int rw = r.rowFirst; rw <= r.rowLast && total < 200000; rw++)
++				for (int cl = r.columnFirst; cl <= r.columnLast && total < 200000; cl++, total++)
++					si.phoneticCells.insert(std::make_pair(rw, cl));
++		}
++	}
+ }
+ 
+ } // namespace XLS
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CELLTABLE.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CELLTABLE.cpp
+index ddbb008..11eb146 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CELLTABLE.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CELLTABLE.cpp
+@@ -34,6 +34,7 @@
+  */
+ 
+ #include "CELLTABLE.h"
++#include <sstream>
+ #include "CELL.h"
+ 
+ #include "../Biff_records/EntExU2.h"
+@@ -319,7 +320,20 @@ int CELLTABLE::serialize(std::wostream & stream)
+ 								}
+ 							}
+ 						}
+-						(it_cell->second)->serialize(CP_XML_STREAM());
++						{
++							CELL* cph = dynamic_cast<CELL*>((it_cell->second).get());
++							if (cph && !sheet_info.phoneticCells.empty() && sheet_info.phoneticCells.count(std::make_pair(it_row->first, (int)cph->ColumnNumber)))
++							{
++								std::wstringstream ss; // clocell: 윗주 표시 셀 -> ph="1"
++								(it_cell->second)->serialize(ss);
++								std::wstring xs = ss.str();
++								size_t pos = xs.find(L"<c ");
++								if (pos != std::wstring::npos && xs.find(L"<c ", pos + 3) == std::wstring::npos) xs.insert(pos + 3, L"ph=\"1\" ");
++								CP_XML_STREAM() << xs;
++							}
++							else
++								(it_cell->second)->serialize(CP_XML_STREAM());
++						}
+ 					}
+ 				}
+ 			}
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/GlobalWorkbookInfo.h b/MsBinaryFile/XlsFile/Format/Logic/GlobalWorkbookInfo.h
+index fb2797a..3e4103e 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/GlobalWorkbookInfo.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/GlobalWorkbookInfo.h
+@@ -38,6 +38,7 @@
+ #include <boost/smart_ptr/shared_array.hpp>
+ #include <vector>
+ #include <map>
++#include <set>
+ #include <unordered_map>
+ 
+ #include "Biff_structures/BorderFillInfo.h"
+@@ -186,6 +187,7 @@ public:
+ 		double						defaultColumnWidth = 8.0;
+ 		double						defaultRowHeight = 14.4;
+ 		std::map<int, _row_info>	mapRows;
++		std::set<std::pair<int, int>>	phoneticCells; // clocell: PhoneticInfo sqref (윗주 표시 셀)
+ 		size_t						StreamPos = 0; // pose in stream for writing
+ 		size_t						BoundSheetPos = 0; // pose of related BoundSheet8's lbPlyPos field
+ 	};
