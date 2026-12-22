@@ -1,0 +1,13 @@
+diff --git a/OOXML/XlsxFormat/SharedStrings/Text.cpp b/OOXML/XlsxFormat/SharedStrings/Text.cpp
+index 5878a2f..91511f7 100644
+--- a/OOXML/XlsxFormat/SharedStrings/Text.cpp
++++ b/OOXML/XlsxFormat/SharedStrings/Text.cpp
+@@ -108,7 +108,7 @@ namespace OOX
+ 			if(SimpleTypes::Spreadsheet::celltypeStr == eType || SimpleTypes::Spreadsheet::celltypeInlineStr == eType || SimpleTypes::Spreadsheet::celltypeDate == eType)
+ 			{
+ 				m_bIsInit = true;
+-				m_oValue.fromXML(oReader, SimpleTypes::xmlspacePreserve == m_oSpace.GetValue());
++				m_oValue.fromXML(oReader, SimpleTypes::Spreadsheet::celltypeStr == eType || SimpleTypes::xmlspacePreserve == m_oSpace.GetValue()); // clocell: Excel keeps blanks in <v> of t="str" without xml:space
+ 			}
+ 			else
+ 			{
