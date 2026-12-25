@@ -1,0 +1,2335 @@
+diff --git a/Common/3dParty/pole/pole.cpp b/Common/3dParty/pole/pole.cpp
+index 095da4cd..5c924f8c 100644
+--- a/Common/3dParty/pole/pole.cpp
++++ b/Common/3dParty/pole/pole.cpp
+@@ -616,7 +616,7 @@ void AllocTable::markAsDirty(uint64 dataIndex, int64 bigBlockSize)
+ void AllocTable::flush(std::vector<uint64> blocks, StorageIO *const io, int64 bigBlockSize)
+ {
+     unsigned char *buffer = new unsigned char[bigBlockSize * blocks.size()];
+-	memset(buffer, 0, bigBlockSize * blocks.size());
++	memset(buffer, 0xFF, bigBlockSize * blocks.size()); // clocell: free, not "sector 0"
+ 	
+ 	save(buffer);
+     for (uint64 idx = 0; idx < static_cast<uint64>(blocks.size()); idx++)
+@@ -894,7 +894,7 @@ DirEntry* DirTree::entry( const std::wstring& name, bool create, int64 bigBlockS
+            io->bbat->set(nblock, AllocTable::Eof);
+            io->bbat->markAsDirty(nblock, bigBlockSize);
+            blocks.push_back(nblock);
+-           uint64 bbidx = nblock / (io->bbat->blockSize / sizeof(uint64));
++           uint64 bbidx = nblock / (io->bbat->blockSize / sizeof(uint32));
+            while (bbidx >= io->header->num_bat)
+                io->addbbatBlock();
+        }
+@@ -1488,7 +1488,7 @@ void StorageIO::init()
+     header->num_bat = 1;
+     header->num_sbat = 1;
+     header->dirty = true;
+-    bbat->set(0, AllocTable::Eof);
++    bbat->set(0, AllocTable::Bat); // clocell: sector 0 holds the table itself
+     bbat->markAsDirty(0, bbat->blockSize);
+     bbat->set(1, AllocTable::Eof);
+     bbat->markAsDirty(1, bbat->blockSize);
+@@ -1528,31 +1528,19 @@ void StorageIO::flush()
+     }
+     if (mbatDirty && mbat_blocks.size() > 0)
+     {
++        // clocell: DIFAT sectors hold 32-bit numbers, the last one is the next sector; free places are 0xFFFFFFFF
+         uint64 nBytes = bbat->blockSize * static_cast<uint64>(mbat_blocks.size());
+         unsigned char *buffer = new unsigned char[nBytes];
+-		memset(buffer, 0, nBytes);
+-        
+-		uint64 sIdx = 0;
+-        uint64 dcount = 0;
+-        uint64 blockCapacity = bbat->blockSize / sizeof(uint64) - 1;
+-        uint64 blockIdx = 0;
+-        
+-		for (size_t mdIdx = 0; mdIdx < mbat_data.size(); mdIdx++)
++        memset(buffer, 0xFF, nBytes);
++        uint64 perBlock = bbat->blockSize / sizeof(uint32);
++        for (size_t mdIdx = 0; mdIdx < mbat_data.size(); mdIdx++)
+         {
+-            writeU32(buffer + sIdx, (uint32) mbat_data[mdIdx]);
+-            sIdx += 4;
+-            dcount++;
+-            if (dcount == blockCapacity)
+-            {
+-                blockIdx++;
+-                if (blockIdx == mbat_blocks.size())
+-                    writeU32(buffer + sIdx, AllocTable::Eof);
+-                else
+-                    writeU32(buffer + sIdx, (uint32) mbat_blocks[blockIdx]);
+-                sIdx += 4;
+-                dcount = 0;
+-            }
++            uint64 at = (mdIdx / (perBlock - 1)) * perBlock + mdIdx % (perBlock - 1);
++            if ((at + 1) * 4 <= nBytes)
++                writeU32(buffer + at * 4, (uint32) mbat_data[mdIdx]);
+         }
++        for (size_t b = 0; b < mbat_blocks.size(); b++)
++            writeU32(buffer + ((b + 1) * perBlock - 1) * 4, b + 1 < mbat_blocks.size() ? (uint32) mbat_blocks[b + 1] : (uint32) AllocTable::Eof);
+         saveBigBlocks(mbat_blocks, 0, buffer, nBytes);
+         delete[] buffer;
+         mbatDirty = false;
+@@ -1951,7 +1939,7 @@ uint64 StorageIO::ExtendFile( std::vector<uint64> *chain )
+ {
+     uint64 newblockIdx = bbat->unused();
+     bbat->set(newblockIdx, AllocTable::Eof);
+-    uint64 bbidx = newblockIdx / (bbat->blockSize / sizeof(uint64));
++    uint64 bbidx = newblockIdx / (bbat->blockSize / sizeof(uint32));
+     while (bbidx >= header->num_bat)
+         addbbatBlock();
+     bbat->markAsDirty(newblockIdx, bbat->blockSize);
+@@ -1967,7 +1955,8 @@ uint64 StorageIO::ExtendFile( std::vector<uint64> *chain )
+ void StorageIO::addbbatBlock()
+ {
+     uint64 newblockIdx = bbat->unused();
+-    bbat->set(newblockIdx, AllocTable::MetaBat);
++    bbat->set(newblockIdx, AllocTable::Bat);
++    bbat->markAsDirty(newblockIdx, bbat->blockSize);
+ 
+     if (header->num_bat < 109)
+         header->bb_blocks[header->num_bat] = newblockIdx;
+@@ -1976,12 +1965,13 @@ void StorageIO::addbbatBlock()
+         mbatDirty = true;
+         mbat_data.push_back(newblockIdx);
+         uint64 metaIdx = header->num_bat - 109;
+-        uint64 idxPerBlock = bbat->blockSize / sizeof(uint64) - 1; //reserve room for index to next block
++        uint64 idxPerBlock = bbat->blockSize / sizeof(uint32) - 1; //reserve room for index to next block
+         uint64 idxBlock = metaIdx / idxPerBlock;
+         if (idxBlock == mbat_blocks.size())
+         {
+             uint64 newmetaIdx = bbat->unused();
+             bbat->set(newmetaIdx, AllocTable::MetaBat);
++            bbat->markAsDirty(newmetaIdx, bbat->blockSize);
+             mbat_blocks.push_back(newmetaIdx);
+             if (header->num_mbat == 0)
+                 header->mbat_start = newmetaIdx;
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp
+index e24c09f1..7bba6b99 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp
+@@ -127,6 +127,11 @@ namespace XLS
+ 			SETBITS(flags, 8, 10, iOutLevel)
+ 			SETBIT(flags, 12, fCollapsed)
+ 
++			if (clcCellXf)
++			{
++				ixfe = ixfe + record.getGlobalWorkbookInfo()->cellStyleXfs_count;
++				clcCellXf = false;
++			}
+ 			record << colFirst_2b << colLast_2b << coldx_2b << ixfe << flags;
+ 
+ 			if (record.getGlobalWorkbookInfo()->Version < 0x0600)
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.h
+index 3851d30e..4a4b93ab 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.h
+@@ -58,6 +58,7 @@ public:
+     _UINT32		colLast = 0;
+     _UINT32		coldx = 0;
+ 	IXFCell		ixfe = 0;
++	bool		clcCellXf = false; // clocell: ixfe counts cell formats, add the styles when writing
+     _UINT32     ixfeXLSB = 0xffffffff;
+ 
+ 	bool fHidden = false;
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Dimensions.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Dimensions.cpp
+index 5adec9f7..622eaed0 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Dimensions.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Dimensions.cpp
+@@ -92,10 +92,11 @@ void Dimensions::writeFields(CFRecord& record)
+         rangeRef.fromString(ref_);
+         rwMic = rangeRef.rowFirst;
+         colMic = rangeRef.columnFirst;
+-		if(rwMac > rangeRef.rowLast)
+-			rwMac = rangeRef.rowLast;
+-		if(colMac > rangeRef.columnLast)
+-			colMac = rangeRef.columnLast;
++		// clocell: these two are one past the last cell
++		if((int)rwMac > rangeRef.rowLast + 1)
++			rwMac = rangeRef.rowLast + 1;
++		if((int)colMac > rangeRef.columnLast + 1)
++			colMac = rangeRef.columnLast + 1;
+     }
+     record << rwMic << rwMac;
+     record << colMic << colMac;
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp
+index 36dee7d8..0bcc9ef6 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp
+@@ -154,10 +154,10 @@ void Row::writeFields(CFRecord& record)
+ 		_UINT16 rel_offset = 0xffff, flags1 = 0, flags2 = 0;
+ 		record.reserveNunBytes(2);// unused1
+ 
+-		if(ixfe_val != 0)
+-		{
++		if(ixfe_val == 0xffffffff)
++			ixfe_val = 15; // clocell
++		else
+ 			ixfe_val += global_info_->cellStyleXfs_count;
+-		}
+ 		if (ixfe_val != 0xffff)
+ 			ixfe_val_2b = ixfe_val;
+ 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp
+index ab3d39ba..246c23c5 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp
+@@ -769,11 +769,12 @@ int XF::serialize(std::wostream & stream)
+ 						if (trot > 0 && trot < 0xff) CP_XML_ATTR(L"textRotation", trot);
+ 					}
+ 				}
+-				if (fAtrProt && !fLocked)
++				if (!fLocked || fHidden) // clocell: hidden formulas too
+ 				{
+ 					CP_XML_NODE(L"protection")
+ 					{
+-						CP_XML_ATTR(L"locked", false);
++						if (!fLocked) CP_XML_ATTR(L"locked", false);
++						if (fHidden) CP_XML_ATTR(L"hidden", true);
+ 					}
+ 				}
+ 			}
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp
+index 9b946c45..d7eee20d 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp
+@@ -91,10 +91,7 @@ void Cell::load(CFRecord& record)
+ void Cell::save(CFRecord& record)
+ {
+ 	auto globInfo = record.getGlobalWorkbookInfo();
+-	if(ixfe != 0)
+-	{
+-		ixfe+= globInfo->cellStyleXfs_count;
+-	}
++	ixfe+= globInfo->cellStyleXfs_count; // clocell: format 0 as well, a cell must not point at a style
+     record << rw << col << ixfe;
+ }
+ 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp
+index 4efb629a..1552c035 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp
+@@ -110,7 +110,9 @@ void OfficeArtClientAnchorSheet::calculate()
+ 	}
+ 	else	column_width = sheet_info.defaultColumnWidth;
+ 
+-	width = ((int)((column_width * Digit_Width + 5) / Digit_Width * 256 )) / 256.;
++	width = column_width; // clocell: a width of its own already includes the padding
++	if (sheet_info.customColumnsWidth.find(colL) == sheet_info.customColumnsWidth.end())
++		width = (((int)(column_width * Digit_Width + 5) + 7) / 8 * 8) / Digit_Width;
+ 	width = (int)(((256. * width + ((int)(128. / Digit_Width ))) / 256. ) * Digit_Width );	//in pixels
+ 	
+ 	_dxL = dxL / 1024. * width  * 9525. ; //9525 => pixels to emu
+@@ -121,7 +123,9 @@ void OfficeArtClientAnchorSheet::calculate()
+ 	}
+ 	else	column_width = sheet_info.defaultColumnWidth;
+ 
+-	width = ((int)((column_width * Digit_Width + 5) / Digit_Width * 256 )) / 256.;
++	width = column_width; // clocell: a width of its own already includes the padding
++	if (sheet_info.customColumnsWidth.find(colR) == sheet_info.customColumnsWidth.end())
++		width = (((int)(column_width * Digit_Width + 5) + 7) / 8 * 8) / Digit_Width;
+ 	width = (int)(((256. * width + ((int)(128. / Digit_Width ))) / 256. ) * Digit_Width ); //in pixels
+ 	
+ 	_dxR = dxR / 1024. * width * 9525.; 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
+index 7196a57c..ffbb0f78 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
+@@ -53,10 +53,7 @@ void RkRec::load(CFRecord& record)
+ void RkRec::save(CFRecord& record)
+ {
+ 	auto globInfo = record.getGlobalWorkbookInfo();
+-	if(ixfe != 0)
+-	{
+-		ixfe+= globInfo->cellStyleXfs_count;
+-	}
++	ixfe+= globInfo->cellStyleXfs_count; // clocell: see Cell.cpp
+     record << ixfe << RK_;
+ }
+ 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp
+index 55d3eb2f..b8ce3962 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp
+@@ -70,6 +70,12 @@ namespace XLS
+ 
+ 
+ // The algorithm has been copied to EWSEditor. All code changes shall be synchronized.
++bool& StringPtgParser::clcXls()
++{
++	static bool on = false;
++	return on;
++}
++
+ const bool StringPtgParser::parseToPtgs(const std::wstring& assembled_formula, Rgce& rgce, RgbExtra& rgb, const std::wstring & tag_name)
+ {
+     PtgPtr last_ptg;
+@@ -379,7 +385,7 @@ const bool StringPtgParser::parseToPtgs(const std::wstring& assembled_formula, R
+             {
+                 PtgPtr func;
+ 				auto funcIndex = Ftab_Cetab::recognizeFunction(operand_str);
+-				bool isBiff8LimitExceeded = (tag_name == L"XLS" && funcIndex > 0x017B);
++				bool isBiff8LimitExceeded = ((tag_name == L"XLS" || clcXls()) && funcIndex > 0x017B);
+ 				if(!isBiff8LimitExceeded &&((func = PtgFunc::create(operand_str, OperandPtg::ptg_REFERENCE)) ||
+ 					(func = PtgFuncVar::create(operand_str, OperandPtg::ptg_REFERENCE))))
+                 {
+@@ -397,6 +403,12 @@ const bool StringPtgParser::parseToPtgs(const std::wstring& assembled_formula, R
+                 }
+                 else
+                 {
++                    if(isBiff8LimitExceeded)
++                    {	// clocell: BIFF8 names newer functions "_xlfn.IFERROR" and so on, that is how Excel saves them
++                        std::wstring future = operand_str;
++                        if(XLS::FutureFunctionParser::GetFutureFunction(future)) operand_str = future;
++                        else if(funcIndex < 0x0200 && operand_str.compare(0, 6, L"_xlfn.") != 0) operand_str = L"_xlfn." + operand_str;
++                    }
+                     SyntaxPtg::extract_CustomFunction(operand_str, number);
+                     func = PtgFuncVar::create(L"USER_DEFINED_FUNCTION", OperandPtg::ptg_REFERENCE);
+                     if(!func)
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h
+index d8d10157..b8666f16 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h
+@@ -45,6 +45,7 @@ class RgbExtra;
+ class StringPtgParser
+ {
+ public:
++	static bool& clcXls(); // clocell: true while a BIFF8 file is being written
+     const bool parseToPtgs(const std::wstring& assembled_formula, Rgce& rgce, RgbExtra& rgb, const std::wstring & tag_name);
+ 
+ private:
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp
+index 37b8b972..2ba60842 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp
+@@ -161,10 +161,11 @@ const bool FORMATTING::saveContent(BinProcessor& proc)
+ {
+ 
+ 
+-	proc.mandatory<Font>();
+-	proc.mandatory<Font>();
+-	proc.mandatory<Font>();
+-	proc.mandatory<Font>();
++	for(int k = 0; k < 4; ++k)
++		if(m_arFonts.empty() || m_arFonts.front() == nullptr)
++			proc.mandatory<Font>();
++		else
++			proc.mandatory(*m_arFonts.front()); // clocell: the book's own default font, not Calibri
+ 	for(auto i : m_arFonts)
+ 		if(i != nullptr)
+ 			proc.mandatory(*i);
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.cpp
+index 7ee4f060..47bd9b28 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.cpp
+@@ -176,8 +176,8 @@ const bool GLOBALS::saveContent(BinProcessor& proc)
+     proc.optional<CalcIter>();
+     proc.optional<CalcDelta>();
+     proc.optional<CalcSaveRecalc>();
+-    proc.optional<PrintRowCol>();
+-    proc.optional<PrintGrid>();
++    if(m_clcPrintRowCol) proc.mandatory(*m_clcPrintRowCol); else proc.optional<PrintRowCol>();
++    if(m_clcPrintGrid) proc.mandatory(*m_clcPrintGrid); else proc.optional<PrintGrid>();
+     proc.optional<GridSet>();
+ 
+     if(m_Guts != nullptr)
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.h
+index 3d93621d..1d9e50e6 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.h
+@@ -65,6 +65,7 @@ public:
+ 	BaseObjectPtr m_VerticalPageBreaks;
+ 	BaseObjectPtr m_CalcMode;
+ 	BaseObjectPtr m_CalcRefMode;
++	BaseObjectPtr m_clcPrintRowCol, m_clcPrintGrid; // clocell
+ //--------------------------------------------------------------
+ 	GlobalWorkbookInfoPtr global_info_;
+ 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.cpp
+index b695b10b..e0590d94 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.cpp
+@@ -179,6 +179,12 @@ const bool OBJECTS::loadContentRead(BinReaderProcessor& proc)
+ 
+ const bool OBJECTS::saveContent(BinProcessor& proc)
+ {
++	if (m_clcSheet)
++	{
++		for (size_t i = 0; i < m_clcItems.size(); ++i)
++			if (m_clcItems[i]) proc.mandatory(*m_clcItems[i]);
++		return true;
++	}
+ 	for(auto i : m_arrObject)
+ 	{
+ 		if(i.first != nullptr)
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.h
+index ecdef749..507c2234 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.h
+@@ -63,6 +63,10 @@ public:
+ 	// pair msoDrawing *obj/textobject
+ 	std::vector<std::pair<BaseObjectPtr, std::vector<BaseObjectPtr>>> m_arrObject;
+ 	MsoDrawingPtr m_MsoDrawing;	
++
++	// clocell: ready-made drawing records (see OOXML/XlsxFormat/Drawing/ClcXls.h)
++	std::vector<BaseObjectPtr> m_clcItems;
++	boost::shared_ptr<void> m_clcSheet;
+ };
+ 
+ } // namespace XLS
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp
+index c4096111..be53f855 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.cpp
+@@ -218,6 +218,20 @@ int PAGESETUP::serialize(std::wostream & stream)
+ 
+ 	CP_XML_WRITER(stream)    
+     {
++		{	// clocell: "center on page" was read but never handed on
++			HCenter* clc_h = dynamic_cast<HCenter*>(m_HCenter.get());
++			VCenter* clc_v = dynamic_cast<VCenter*>(m_VCenter.get());
++			const bool clc_bh = clc_h && clc_h->hcenter.value().get_value_or(false);
++			const bool clc_bv = clc_v && clc_v->vcenter.value().get_value_or(false);
++			if (clc_bh || clc_bv)
++			{
++				CP_XML_NODE(L"printOptions")
++				{
++					if (clc_bh) CP_XML_ATTR(L"horizontalCentered", 1);
++					if (clc_bv) CP_XML_ATTR(L"verticalCentered", 1);
++				}
++			}
++		}
+ 		CP_XML_NODE(L"pageMargins")
+ 		{
+ 			if (setup)
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp
+index 97e60534..9e80f11b 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp
+@@ -140,7 +140,9 @@ const bool XFS::saveContent(BinProcessor& proc)
+ 	for(auto i = 0; i < 15; i++)
+ 	{
+ 		size_t index = 0;
+-		XF cellStyleMandatory(index, index);
++		// clocell: format 0 is the "Normal" style of the book
++		boost::shared_ptr<XF> clcXf(!m_arCellStyles.empty() && m_arCellStyles[0] ? new XF(*static_cast<XF*>(m_arCellStyles[0].get())) : new XF(index, index));
++		XF& cellStyleMandatory = *clcXf;
+ 		cellStyleMandatory.fStyle = true;
+ 		cellStyleMandatory.ixfParent = 0xFFF;
+ 		if(!m_arXFext.empty())
+@@ -152,7 +154,9 @@ const bool XFS::saveContent(BinProcessor& proc)
+ 	}
+ 	{
+ 		size_t index = 0;
+-		XF cellStyleMandatory(index, index);
++		// clocell: format 15 is the default cell
++		boost::shared_ptr<XF> clcXf(!m_arCellXFs.empty() && m_arCellXFs[0] ? new XF(*static_cast<XF*>(m_arCellXFs[0].get())) : new XF(index, index));
++		XF& cellStyleMandatory = *clcXf;
+ 		cellStyleMandatory.fStyle = false;
+ 		cellStyleMandatory.ixfParent = 0;
+ 		if(!m_arXFext.empty())
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.cpp b/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.cpp
+index 0b088c6b..7193761b 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.cpp
+@@ -734,6 +734,9 @@ const bool GlobalsSubstream::saveContent(BinProcessor& proc)
+ 	for(auto i : m_arLBL)
+ 		if(i != nullptr)
+ 			proc.mandatory(*i);
++	if (m_clcDrawingGroup)
++		proc.mandatory(*m_clcDrawingGroup);
++	else
+ 	for(auto i : m_arMSODRAWINGGROUP)
+ 	{
+ 		auto drawingGroupUnion = static_cast<MSODRAWINGGROUP*>(i.get());
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h b/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h
+index 360302b7..79134199 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h
+@@ -85,6 +85,7 @@ public:
+ 	std::vector<BaseObjectPtr>		m_arHFPicture;
+ 	std::vector<BaseObjectPtr>		m_arLBL;
+ 	std::vector<BaseObjectPtr>		m_arMSODRAWINGGROUP;
++	BaseObjectPtr m_clcDrawingGroup; // clocell
+ 	std::vector<BaseObjectPtr>		m_arWindow1;
+ 	std::vector<BaseObjectPtr>		m_arUserBView;
+ 	std::vector<BaseObjectPtr>		m_arBUNDLESHEET;
+diff --git a/OOXML/XlsxFormat/Drawing/ClcXls.h b/OOXML/XlsxFormat/Drawing/ClcXls.h
+new file mode 100644
+index 00000000..a59ce64d
+--- /dev/null
++++ b/OOXML/XlsxFormat/Drawing/ClcXls.h
+@@ -0,0 +1,847 @@
++// Clocell: writes the drawing layer (pictures, text boxes, shapes, comments, charts) of BIFF8 files
++// the way Excel itself lays it out, and resolves colours for the 56-entry palette.
++#pragma once
++
++#include "../../../DesktopEditor/xml/include/xmlutils.h"
++#include "../../../DesktopEditor/common/File.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/BaseObject.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.h"
++
++#include <map>
++#include <string>
++#include <vector>
++#include <cmath>
++#include <cstdlib>
++#include <algorithm>
++#include <cwctype>
++
++namespace ClcXls
++{
++	typedef std::vector<unsigned char> Bytes;
++
++	inline void p2(Bytes& b, unsigned int v) { b.push_back(v & 255); b.push_back((v >> 8) & 255); }
++	inline void p4(Bytes& b, unsigned int v) { p2(b, v & 0xFFFF); p2(b, v >> 16); }
++	inline void hdr(Bytes& b, unsigned int verInst, unsigned int type, unsigned int len) { p2(b, verInst); p2(b, type); p4(b, len); }
++	inline void add(Bytes& b, const Bytes& a) { b.insert(b.end(), a.begin(), a.end()); }
++	inline void utf16(Bytes& b, const std::wstring& s)
++	{
++		for (size_t i = 0; i < s.size(); ++i)
++		{
++			unsigned int c = (unsigned int)s[i];
++			if (sizeof(wchar_t) > 2 && c > 0xFFFF)
++			{
++				c -= 0x10000;
++				p2(b, 0xD800 + (c >> 10));
++				p2(b, 0xDC00 + (c & 0x3FF));
++			}
++			else
++				p2(b, c & 0xFFFF);
++		}
++	}
++
++	// ---------------------------------------------------------------- theme
++	struct Theme
++	{
++		std::map<std::wstring, unsigned int> clr;	// 0xRRGGBB
++		std::vector<int> lineW;						// EMU
++		std::wstring minorLt, minorEa, majorLt, majorEa;
++		bool ok;
++		Theme() : ok(false) {}
++
++		unsigned int byName(std::wstring n) const
++		{
++			if (n == L"bg1") n = L"lt1"; else if (n == L"tx1") n = L"dk1";
++			else if (n == L"bg2") n = L"lt2"; else if (n == L"tx2") n = L"dk2";
++			std::map<std::wstring, unsigned int>::const_iterator it = clr.find(n);
++			if (it != clr.end()) return it->second;
++			if (n == L"lt1" || n == L"lt2") return 0xFFFFFF;
++			return 0;
++		}
++		// index used by theme="n" in styles.xml
++		unsigned int byIndex(int i) const
++		{
++			static const wchar_t* n[12] = { L"lt1", L"dk1", L"lt2", L"dk2", L"accent1", L"accent2", L"accent3", L"accent4", L"accent5", L"accent6", L"hlink", L"folHlink" };
++			return (i >= 0 && i < 12) ? byName(n[i]) : 0;
++		}
++	};
++
++	inline Theme& theme() { static Theme t; return t; }
++	inline unsigned int* palette() { static unsigned int p[64] = { 0 }; return p; }
++	inline int nearest(const unsigned int* pal, unsigned int c)
++	{
++		int best = 8; long bd = 0x7FFFFFFF;
++		for (int i = 8; i < 64; ++i)
++		{
++			long r = (long)((pal[i] >> 16) & 255) - (long)((c >> 16) & 255), g = (long)((pal[i] >> 8) & 255) - (long)((c >> 8) & 255), b = (long)(pal[i] & 255) - (long)(c & 255);
++			long d = r * r * 3 + g * g * 6 + b * b;
++			if (d < bd) { bd = d; best = i; }
++		}
++		return best;
++	}
++
++	inline unsigned int hex(const std::wstring& s)
++	{
++		unsigned int v = 0;
++		std::wstring h = s.size() > 6 ? s.substr(s.size() - 6) : s;
++		for (size_t i = 0; i < h.size(); ++i)
++		{
++			wchar_t c = h[i]; int d = 0;
++			if (c >= L'0' && c <= L'9') d = c - L'0'; else if (c >= L'a' && c <= L'f') d = c - L'a' + 10; else if (c >= L'A' && c <= L'F') d = c - L'A' + 10;
++			v = v * 16 + d;
++		}
++		return v;
++	}
++	inline std::wstring local(const std::wstring& s) { size_t p = s.find(L':'); return p == std::wstring::npos ? s : s.substr(p + 1); }
++	inline std::vector<XmlUtils::CXmlNode> kids(XmlUtils::CXmlNode& n)
++	{
++		std::vector<XmlUtils::CXmlNode> r;
++		n.GetChilds(r);
++		return r;
++	}
++	inline bool kid(XmlUtils::CXmlNode& n, const wchar_t* name, XmlUtils::CXmlNode& out)
++	{
++		std::vector<XmlUtils::CXmlNode> r = kids(n);
++		for (size_t i = 0; i < r.size(); ++i)
++			if (local(r[i].GetName()) == name) { out = r[i]; return true; }
++		return false;
++	}
++
++	inline void toHls(unsigned int rgb, double& h, double& l, double& s)
++	{
++		double r = ((rgb >> 16) & 255) / 255., g = ((rgb >> 8) & 255) / 255., b = (rgb & 255) / 255.;
++		double mx = (std::max)(r, (std::max)(g, b)), mn = (std::min)(r, (std::min)(g, b)), d = mx - mn;
++		l = (mx + mn) / 2; h = 0; s = 0;
++		if (d <= 0) return;
++		s = l <= 0.5 ? d / (mx + mn) : d / (2 - mx - mn);
++		if (mx == r) h = (g - b) / d + (g < b ? 6 : 0); else if (mx == g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
++		h /= 6;
++	}
++	inline double hue(double a, double b, double t)
++	{
++		if (t < 0) t += 1; if (t > 1) t -= 1;
++		if (t < 1. / 6) return a + (b - a) * 6 * t;
++		if (t < 0.5) return b;
++		if (t < 2. / 3) return a + (b - a) * (2. / 3 - t) * 6;
++		return a;
++	}
++	inline int u8(double v) { v = v * 255 + 0.5; return v < 0 ? 0 : v > 255 ? 255 : (int)v; }
++	inline unsigned int fromHls(double h, double l, double s)
++	{
++		l = l < 0 ? 0 : l > 1 ? 1 : l; s = s < 0 ? 0 : s > 1 ? 1 : s;
++		double r = l, g = l, b = l;
++		if (s > 0)
++		{
++			double q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
++			r = hue(p, q, h + 1. / 3); g = hue(p, q, h); b = hue(p, q, h - 1. / 3);
++		}
++		return (u8(r) << 16) | (u8(g) << 8) | u8(b);
++	}
++	inline unsigned int tint(unsigned int rgb, double t)
++	{
++		if (std::fabs(t) < 1e-6) return rgb;
++		double h, l, s; toHls(rgb, h, l, s);
++		l = t < 0 ? l * (1 + t) : l * (1 - t) + t;
++		return fromHls(h, l, s);
++	}
++
++	// colour element (<a:srgbClr>, <a:schemeClr> ...) inside n; false when there is none
++	inline bool color(XmlUtils::CXmlNode& n, unsigned int& rgb, unsigned int& alpha, unsigned int phClr = 0)
++	{
++		std::vector<XmlUtils::CXmlNode> r = kids(n);
++		for (size_t i = 0; i < r.size(); ++i)
++		{
++			std::wstring t = local(r[i].GetName());
++			if (t == L"srgbClr") rgb = hex(r[i].GetAttribute(L"val"));
++			else if (t == L"sysClr") { std::wstring v = r[i].GetAttribute(L"lastClr"); rgb = v.empty() ? (r[i].GetAttribute(L"val") == L"window" ? 0xFFFFFF : 0) : hex(v); }
++			else if (t == L"schemeClr") { std::wstring v = r[i].GetAttribute(L"val"); rgb = v == L"phClr" ? phClr : theme().byName(v); }
++			else if (t == L"prstClr")
++			{
++				std::wstring v = r[i].GetAttribute(L"val");
++				rgb = v == L"white" ? 0xFFFFFF : v == L"red" ? 0xFF0000 : v == L"blue" ? 0x0000FF : v == L"yellow" ? 0xFFFF00 : v == L"green" ? 0x008000 : v == L"lime" ? 0x00FF00 : v == L"gray" || v == L"grey" ? 0x808080 : v == L"orange" ? 0xFFA500 : 0;
++			}
++			else continue;
++			alpha = 65536;
++			std::vector<XmlUtils::CXmlNode> m = kids(r[i]);
++			for (size_t j = 0; j < m.size(); ++j)
++			{
++				std::wstring k = local(m[j].GetName());
++				double v = m[j].GetAttributeDouble(std::wstring(L"val")) / 100000., h, l, s;
++				if (k == L"alpha") { alpha = (unsigned int)(v * 65536 + 0.5); continue; }
++				toHls(rgb, h, l, s);
++				if (k == L"lumMod") rgb = fromHls(h, l * v, s);
++				else if (k == L"lumOff") rgb = fromHls(h, l + v, s);
++				else if (k == L"satMod") rgb = fromHls(h, l, s * v);
++				else if (k == L"shade") rgb = (u8(((rgb >> 16) & 255) / 255. * v) << 16) | (u8(((rgb >> 8) & 255) / 255. * v) << 8) | u8((rgb & 255) / 255. * v);
++				else if (k == L"tint") rgb = (u8(1 - (1 - ((rgb >> 16) & 255) / 255.) * v) << 16) | (u8(1 - (1 - ((rgb >> 8) & 255) / 255.) * v) << 8) | u8(1 - (1 - (rgb & 255) / 255.) * v);
++			}
++			return true;
++		}
++		return false;
++	}
++
++	inline void loadTheme(const std::wstring& path)
++	{
++		theme() = Theme();
++		XmlUtils::CXmlNode root, el, sch, x;
++		if (path.empty() || !root.FromXmlFile(path) || !kid(root, L"themeElements", el)) return;
++		if (kid(el, L"clrScheme", sch))
++		{
++			std::vector<XmlUtils::CXmlNode> r = kids(sch);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				unsigned int c = 0, a = 0;
++				if (color(r[i], c, a)) theme().clr[local(r[i].GetName())] = c;
++			}
++		}
++		if (kid(el, L"fmtScheme", sch) && kid(sch, L"lnStyleLst", x))
++		{
++			std::vector<XmlUtils::CXmlNode> r = kids(x);
++			for (size_t i = 0; i < r.size(); ++i) theme().lineW.push_back(r[i].GetAttributeInt(std::wstring(L"w"), 9525));
++		}
++		if (kid(el, L"fontScheme", sch))
++			for (int k = 0; k < 2; ++k)
++			{
++				if (!kid(sch, k ? L"majorFont" : L"minorFont", x)) continue;
++				std::wstring lt, ea;
++				std::vector<XmlUtils::CXmlNode> r = kids(x);
++				for (size_t i = 0; i < r.size(); ++i)
++				{
++					std::wstring t = local(r[i].GetName());
++					if (t == L"latin") lt = r[i].GetAttribute(L"typeface");
++					else if (t == L"ea" && ea.empty()) ea = r[i].GetAttribute(L"typeface");
++					else if (t == L"font" && ea.empty() && r[i].GetAttribute(L"script") == L"Hang") ea = r[i].GetAttribute(L"typeface");
++				}
++				(k ? theme().majorLt : theme().minorLt) = lt;
++				(k ? theme().majorEa : theme().minorEa) = ea;
++			}
++		theme().ok = true;
++	}
++
++	// ---------------------------------------------------------------- sheet geometry (EMU)
++	struct Geom
++	{
++		std::vector<double> col;			// 256 columns
++		std::map<int, double> row;			// rows with their own height
++		double defRow;
++		Geom() : defRow(13.5 * 12700) {}
++		double c(int i) const { return i < (int)col.size() ? col[i] : col.empty() ? 72 * 9525. : col.back(); }
++		double r(int i) const { std::map<int, double>::const_iterator it = row.find(i); return it == row.end() ? defRow : it->second; }
++		double x(int i, double off) const { double s = off; for (int k = 0; k < i; ++k) s += c(k); return s; }
++		double y(int i, double off) const { double s = off; for (int k = 0; k < i; ++k) s += r(k); return s; }
++		void atX(double v, int& i, double& off) const { i = 0; while (i < 255 && v >= c(i) ) { v -= c(i); ++i; } off = v < 0 ? 0 : v; }
++		void atY(double v, int& i, double& off) const { i = 0; while (i < 65535 && v >= r(i)) { v -= r(i); ++i; } off = v < 0 ? 0 : v; }
++	};
++
++	// Pixel width of the widest digit of the default font: that is what column widths are counted in.
++	inline double& digitGuess() { static double d = 8; return d; }
++	inline void guessDigit(std::wstring font, double pt)
++	{
++		for (size_t i = 0; i < font.size(); ++i) font[i] = std::towlower(font[i]);
++		double em = font == L"calibri" ? 0.507 : font == L"cambria" || font == L"times new roman" ? 0.52 : 0.55;
++		digitGuess() = (std::max)(4., std::floor(pt * 96 / 72 * em + 0.5));
++	}
++	inline int wantInt(const std::wstring& s)
++	{
++		long long v = 0; bool neg = false;
++		for (size_t i = 0; i < s.size(); ++i)
++			if (s[i] == L'-') neg = true; else if (s[i] >= L'0' && s[i] <= L'9') v = v * 10 + (s[i] - L'0'); else if (v) break;
++		if (v > 2000000000) v = 2000000000;
++		return (int)(neg ? -v : v);
++	}
++	// Pictures that fill their cells end exactly at a column edge: use them to check the guess.
++	inline double digitWidth(const std::map<int, double>& width, const std::wstring& drawing)
++	{
++		XmlUtils::CXmlNode root; std::map<int, int> votes; std::map<int, double> most;
++		const int guess = (int)digitGuess();
++		if (root.FromXmlFile(drawing))
++		{
++			std::vector<XmlUtils::CXmlNode> r = kids(root);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				XmlUtils::CXmlNode to, c, o;
++				if (!kid(r[i], L"to", to) || !kid(to, L"col", c) || !kid(to, L"colOff", o)) continue;
++				std::map<int, double>::const_iterator w = width.find(wantInt(c.GetText()));
++				double off = wantInt(o.GetText());
++				if (w == width.end() || off < 9525 * 4) continue;
++				for (int m = 5; m <= 16; ++m)
++				{
++					double edge = std::floor(w->second * m + 0.02) * 9525;
++					if (off <= edge + 100 && off >= edge - 1000) votes[m]++;
++				}
++			}
++		}
++		int best = guess;
++		for (std::map<int, int>::iterator i = votes.begin(); i != votes.end(); ++i)
++			if (i->second > votes[best] || (i->second == votes[best] && std::abs(i->first - guess) < std::abs(best - guess))) best = i->first;
++		return best;
++	}
++
++	// ---------------------------------------------------------------- shapes
++	struct FontSpec
++	{
++		std::wstring name; int size; bool b, i, u, s, autoClr; unsigned int rgb;
++		FontSpec() : size(220), b(false), i(false), u(false), s(false), autoClr(true), rgb(0) {}
++		bool operator==(const FontSpec& o) const { return name == o.name && size == o.size && b == o.b && i == o.i && u == o.u && s == o.s && autoClr == o.autoClr && rgb == o.rgb; }
++	};
++	struct Run { std::wstring text; FontSpec font; };
++
++	struct Shape
++	{
++		enum Kind { Pic, Sp, Comment, Chart } kind;
++		int mso;
++		unsigned int flags;							// flips, connector
++		unsigned short a[9];						// client anchor
++		std::map<int, unsigned int> prop;
++		std::map<int, std::wstring> str;
++		std::wstring file;							// picture (or picture fill)
++		int filePid;
++		bool textBox, hasText;
++		int h, v, rot;
++		std::vector<Run> runs;
++		XLS::BaseObjectPtr obj, text;				// comments and charts keep their records
++		Shape() : kind(Sp), mso(1), flags(0), filePid(0), textBox(false), hasText(false), h(1), v(1), rot(0) { for (int i = 0; i < 9; ++i) a[i] = 0; }
++	};
++
++	struct Sheet { std::vector<Shape> shapes; Geom geom; };
++
++	inline int msoType(const std::wstring& p)
++	{
++		static std::map<std::wstring, int> m;
++		if (m.empty())
++		{
++			m[L"rect"] = 1; m[L"roundRect"] = 2; m[L"ellipse"] = 3; m[L"diamond"] = 4; m[L"triangle"] = 5; m[L"rtTriangle"] = 6; m[L"parallelogram"] = 7; m[L"trapezoid"] = 8;
++			m[L"hexagon"] = 9; m[L"octagon"] = 10; m[L"plus"] = 11; m[L"star5"] = 12; m[L"rightArrow"] = 13; m[L"homePlate"] = 15; m[L"cube"] = 16; m[L"arc"] = 19; m[L"line"] = 20;
++			m[L"plaque"] = 21; m[L"can"] = 22; m[L"donut"] = 23; m[L"straightConnector1"] = 32; m[L"bentConnector2"] = 33; m[L"bentConnector3"] = 34; m[L"bentConnector4"] = 35; m[L"bentConnector5"] = 36;
++			m[L"curvedConnector2"] = 37; m[L"curvedConnector3"] = 38; m[L"curvedConnector4"] = 39; m[L"curvedConnector5"] = 40; m[L"chevron"] = 55; m[L"pentagon"] = 56; m[L"noSmoking"] = 57;
++			m[L"star8"] = 58; m[L"star16"] = 59; m[L"star32"] = 60; m[L"wedgeRectCallout"] = 61; m[L"wedgeRoundRectCallout"] = 62; m[L"wedgeEllipseCallout"] = 63; m[L"wave"] = 64; m[L"foldedCorner"] = 65;
++			m[L"leftArrow"] = 66; m[L"downArrow"] = 67; m[L"upArrow"] = 68; m[L"leftRightArrow"] = 69; m[L"upDownArrow"] = 70; m[L"irregularSeal1"] = 71; m[L"irregularSeal2"] = 72; m[L"lightningBolt"] = 73;
++			m[L"heart"] = 74; m[L"quadArrow"] = 76; m[L"leftBracket"] = 85; m[L"rightBracket"] = 86; m[L"leftBrace"] = 87; m[L"rightBrace"] = 88; m[L"bentUpArrow"] = 90; m[L"bentArrow"] = 91; m[L"star24"] = 92;
++			m[L"stripedRightArrow"] = 93; m[L"notchedRightArrow"] = 94; m[L"blockArc"] = 95; m[L"smileyFace"] = 96; m[L"uturnArrow"] = 101; m[L"cloudCallout"] = 106;
++			m[L"flowChartProcess"] = 109; m[L"flowChartDecision"] = 110; m[L"flowChartInputOutput"] = 111; m[L"flowChartPredefinedProcess"] = 112; m[L"flowChartDocument"] = 114; m[L"flowChartTerminator"] = 116;
++			m[L"flowChartPreparation"] = 117; m[L"flowChartConnector"] = 120; m[L"flowChartAlternateProcess"] = 176; m[L"bevel"] = 84; m[L"sun"] = 183; m[L"moon"] = 184; m[L"bracketPair"] = 185; m[L"bracePair"] = 186; m[L"star4"] = 187;
++		}
++		std::map<std::wstring, int>::iterator it = m.find(p);
++		return it == m.end() ? 1 : it->second;
++	}
++	inline unsigned int bgr(unsigned int c) { return ((c & 255) << 16) | (c & 0xFF00) | ((c >> 16) & 255); }
++
++	struct Rels
++	{
++		std::map<std::wstring, std::wstring> m;
++		void load(const std::wstring& part)
++		{
++			std::wstring dir = NSFile::GetDirectoryName(part), rel = dir + L"/_rels/" + NSFile::GetFileName(part) + L".rels";
++			XmlUtils::CXmlNode root;
++			if (!root.FromXmlFile(rel)) return;
++			std::vector<XmlUtils::CXmlNode> r = kids(root);
++			std::wstring pkg = dir;									// <root>/xl/drawings
++			for (int k = 0; k < 2; ++k) pkg = NSFile::GetDirectoryName(pkg);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				std::wstring t = r[i].GetAttribute(L"Target");
++				if (r[i].GetAttribute(L"TargetMode") == L"External" || t.empty()) continue;
++				m[r[i].GetAttribute(L"Id")] = t[0] == L'/' ? pkg + t : dir + L"/" + t;
++			}
++		}
++	};
++
++	inline std::wstring externalTarget(const std::wstring& part, const std::wstring& id)
++	{
++		static std::wstring last; static std::map<std::wstring, std::wstring> m;
++		if (part != last)
++		{
++			last = part; m.clear();
++			XmlUtils::CXmlNode root;
++			if (root.FromXmlFile(NSFile::GetDirectoryName(part) + L"/_rels/" + NSFile::GetFileName(part) + L".rels"))
++			{
++				std::vector<XmlUtils::CXmlNode> r = kids(root);
++				for (size_t i = 0; i < r.size(); ++i) m[r[i].GetAttribute(L"Id")] = r[i].GetAttribute(L"Target");
++			}
++		}
++		std::map<std::wstring, std::wstring>::iterator i = m.find(id);
++		return i == m.end() ? L"" : i->second;
++	}
++
++	struct Reader
++	{
++		Sheet& sh; Rels rels; const std::vector<XLS::BaseObjectPtr>& charts; size_t nChart;
++		Reader(Sheet& s, const std::vector<XLS::BaseObjectPtr>& c) : sh(s), charts(c), nChart(0) {}
++
++		struct Box { double x, y, w, h; };		// EMU on the sheet
++		struct Map { double sx, sy, ox, oy; Map() : sx(1), sy(1), ox(0), oy(0) {} };
++
++		void place(Shape& s, const Box& b, int how)
++		{
++			int i; double off;
++			const Geom& g = sh.geom;
++			s.a[0] = how;
++			g.atX(b.x, i, off); s.a[1] = i; s.a[2] = clampTo(off / g.c(i) * 1024, 1024);
++			g.atY(b.y, i, off); s.a[3] = i; s.a[4] = clampTo(off / g.r(i) * 256, 256);
++			g.atX(b.x + b.w, i, off); s.a[5] = i; s.a[6] = clampTo(off / g.c(i) * 1024, 1024);
++			g.atY(b.y + b.h, i, off); s.a[7] = i; s.a[8] = clampTo(off / g.r(i) * 256, 256);
++		}
++		static unsigned short clampTo(double v, int m) { int i = (int)(v + 0.5); return i < 0 ? 0 : i > m ? m : i; }
++
++		void ends(Shape& s, XmlUtils::CXmlNode& n, bool to)
++		{
++			XmlUtils::CXmlNode x; int c = 0, r = 0; double co = 0, ro = 0;
++			if (kid(n, L"col", x)) c = _wtoi_(x.GetText());
++			if (kid(n, L"row", x)) r = _wtoi_(x.GetText());
++			if (kid(n, L"colOff", x)) co = _wtoi_(x.GetText());
++			if (kid(n, L"rowOff", x)) ro = _wtoi_(x.GetText());
++			if (c > 255) { c = 255; co = sh.geom.c(255); }
++			if (r > 65535) { r = 65535; ro = sh.geom.r(65535); }
++			int k = to ? 5 : 1;
++			s.a[k] = c; s.a[k + 1] = clampTo(co / sh.geom.c(c) * 1024, 1024);
++			s.a[k + 2] = r; s.a[k + 3] = sh.geom.r(r) > 0 ? clampTo(ro / sh.geom.r(r) * 256, 256) : 0;
++		}
++		static int _wtoi_(const std::wstring& s) { return wantInt(s); }
++
++		void read(const std::wstring& path)
++		{
++			XmlUtils::CXmlNode root;
++			if (!root.FromXmlFile(path)) return;
++			rels.load(path);
++			std::vector<XmlUtils::CXmlNode> r = kids(root);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				std::wstring t = local(r[i].GetName());
++				if (t == L"AlternateContent")
++				{
++					XmlUtils::CXmlNode c;
++					if (!kid(r[i], L"Choice", c)) continue;
++					std::vector<XmlUtils::CXmlNode> k = kids(c);
++					for (size_t j = 0; j < k.size(); ++j) anchor(k[j]);
++				}
++				else
++					anchor(r[i]);
++			}
++		}
++		void anchor(XmlUtils::CXmlNode& n)
++		{
++			std::wstring t = local(n.GetName());
++			Shape base; XmlUtils::CXmlNode f, x;
++			std::wstring as = n.GetAttribute(L"editAs");
++			int how = as == L"absolute" ? 3 : as == L"oneCell" ? 2 : 0;
++			if (t == L"twoCellAnchor")
++			{
++				if (!kid(n, L"from", f) || !kid(n, L"to", x)) return;
++				base.a[0] = how; ends(base, f, false); ends(base, x, true);
++			}
++			else if (t == L"oneCellAnchor" || t == L"absoluteAnchor")
++			{
++				Box b = { 0, 0, 0, 0 };
++				if (t == L"oneCellAnchor")
++				{
++					if (!kid(n, L"from", f)) return;
++					ends(base, f, false);
++					b.x = sh.geom.x(base.a[1], base.a[2] / 1024. * sh.geom.c(base.a[1])); b.y = sh.geom.y(base.a[3], base.a[4] / 256. * sh.geom.r(base.a[3]));
++				}
++				else if (kid(n, L"pos", f)) { b.x = f.GetAttributeDouble(std::wstring(L"x")); b.y = f.GetAttributeDouble(std::wstring(L"y")); }
++				if (kid(n, L"ext", x)) { b.w = x.GetAttributeDouble(std::wstring(L"cx")); b.h = x.GetAttributeDouble(std::wstring(L"cy")); }
++				place(base, b, t == L"oneCellAnchor" ? 2 : 3);
++			}
++			else return;
++
++			std::vector<XmlUtils::CXmlNode> r = kids(n);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				if (local(r[i].GetName()) == L"AlternateContent")
++				{
++					XmlUtils::CXmlNode c;
++					if (kid(r[i], L"Choice", c)) { std::vector<XmlUtils::CXmlNode> k = kids(c); for (size_t j = 0; j < k.size(); ++j) element(k[j], base, 0); }
++				}
++				else
++					element(r[i], base, 0);
++			}
++		}
++		Box boxOf(const Shape& s)
++		{
++			const Geom& g = sh.geom; Box b;
++			b.x = g.x(s.a[1], s.a[2] / 1024. * g.c(s.a[1])); b.y = g.y(s.a[3], s.a[4] / 256. * g.r(s.a[3]));
++			b.w = g.x(s.a[5], s.a[6] / 1024. * g.c(s.a[5])) - b.x; b.h = g.y(s.a[7], s.a[8] / 256. * g.r(s.a[7])) - b.y;
++			return b;
++		}
++		void element(XmlUtils::CXmlNode& n, const Shape& base, const Map* mp)
++		{
++			std::wstring t = local(n.GetName());
++			Shape s; for (int i = 0; i < 9; ++i) s.a[i] = base.a[i];
++			XmlUtils::CXmlNode pr, x, y;
++			bool hasPr = kid(n, L"spPr", pr) || kid(n, L"grpSpPr", pr);
++			if (t == L"graphicFrame")
++			{
++				if (n.GetXml().find(L"drawingml/2006/chart") == std::wstring::npos || nChart >= charts.size()) return;
++				s.kind = Shape::Chart; s.mso = 201; s.obj = charts[nChart++];
++				s.prop[0x7F] = 0x01040104; s.prop[0xBF] = 0x00080008; s.prop[0x181] = 0x0800004E; s.prop[0x183] = 0x0800004D; s.prop[0x1BF] = 0x00110010; s.prop[0x1C0] = 0x0800004D; s.prop[0x1FF] = 0x00080008; s.prop[0x23F] = 0x00020000; s.prop[0x3BF] = 0x00080000;
++				name(n, s);
++				sh.shapes.push_back(s);
++				return;
++			}
++			if (t != L"pic" && t != L"sp" && t != L"cxnSp" && t != L"grpSp") return;
++			if (hasPr && kid(pr, L"xfrm", x))
++			{
++				if (x.GetAttribute(L"flipH") == L"1" || x.GetAttribute(L"flipH") == L"true") s.flags |= 0x40;
++				if (x.GetAttribute(L"flipV") == L"1" || x.GetAttribute(L"flipV") == L"true") s.flags |= 0x80;
++				double rot = x.GetAttributeDouble(std::wstring(L"rot")) / 60000.;
++				if (rot) s.prop[4] = (unsigned int)(int)std::floor(rot * 65536 + 0.5);
++				if (mp)
++				{
++					Box b = { 0, 0, 0, 0 };
++					if (kid(x, L"off", y)) { b.x = y.GetAttributeDouble(std::wstring(L"x")); b.y = y.GetAttributeDouble(std::wstring(L"y")); }
++					if (kid(x, L"ext", y)) { b.w = y.GetAttributeDouble(std::wstring(L"cx")); b.h = y.GetAttributeDouble(std::wstring(L"cy")); }
++					b.x = b.x * mp->sx + mp->ox; b.y = b.y * mp->sy + mp->oy; b.w *= mp->sx; b.h *= mp->sy;
++					place(s, b, base.a[0]);
++				}
++			}
++			if (t == L"grpSp")
++			{	// the parts are written one by one at the place they have inside the group
++				Box g = boxOf(s); Map m; double cx = 0, cy = 0, cw = 0, ch = 0;
++				if (kid(x, L"chOff", y)) { cx = y.GetAttributeDouble(std::wstring(L"x")); cy = y.GetAttributeDouble(std::wstring(L"y")); }
++				if (kid(x, L"chExt", y)) { cw = y.GetAttributeDouble(std::wstring(L"cx")); ch = y.GetAttributeDouble(std::wstring(L"cy")); }
++				if (cw > 0) m.sx = g.w / cw; if (ch > 0) m.sy = g.h / ch;
++				m.ox = g.x - cx * m.sx; m.oy = g.y - cy * m.sy;
++				std::vector<XmlUtils::CXmlNode> r = kids(n);
++				for (size_t i = 0; i < r.size(); ++i) element(r[i], s, &m);
++				return;
++			}
++			name(n, s);
++			if (t == L"pic")
++			{
++				s.kind = Shape::Pic; s.mso = 75;
++				s.prop[0x7F] = 0x01FB0080; s.prop[0x13F] = 0x00060000; s.prop[0x1BF] = 0x00100000; s.prop[0x1FF] = 0x00080000; s.prop[0x33F] = 0x00180010; s.prop[0x3BF] = 0x00020000;
++				if (!kid(n, L"blipFill", x) || !blip(x, s, 0x104)) return;
++				if (hasPr && kid(pr, L"ln", y)) line(y, s);
++				sh.shapes.push_back(s);
++				return;
++			}
++			std::wstring prst = L"rect";
++			if (hasPr && kid(pr, L"prstGeom", x)) prst = x.GetAttribute(L"prst");
++			s.mso = msoType(prst);
++			XmlUtils::CXmlNode nv, c, st, tx;
++			if (kid(n, L"nvSpPr", nv) && kid(nv, L"cNvSpPr", c) && (c.GetAttribute(L"txBox") == L"1" || c.GetAttribute(L"txBox") == L"true")) { s.textBox = true; if (s.mso == 1) s.mso = 202; }
++			if (t == L"cxnSp") { s.flags |= 0x100; if (s.mso == 1) s.mso = 32; }
++			bool isLine = s.mso == 20 || (s.mso >= 32 && s.mso <= 40);
++			bool styled = kid(n, L"style", st);
++			unsigned int rgb = 0, al = 65536, fontRgb = 0; bool fontSet = false;
++
++			// fill
++			bool filled = false;
++			if (hasPr && fill(pr, s, filled)) {}
++			else if (styled && !isLine && kid(st, L"fillRef", x) && x.GetAttributeInt(std::wstring(L"idx")) > 0 && color(x, rgb, al)) { s.prop[0x181] = bgr(rgb); filled = true; }
++			s.prop[0x1BF] = filled && !isLine ? 0x00100010 : 0x00100000;
++			// line
++			bool lined = false;
++			if (styled && kid(st, L"lnRef", x))
++			{
++				int idx = x.GetAttributeInt(std::wstring(L"idx"));
++				if (idx > 0 && color(x, rgb, al)) { s.prop[0x1C0] = bgr(rgb); lined = true; if (idx <= (int)theme().lineW.size()) s.prop[0x1CB] = theme().lineW[idx - 1]; }
++			}
++			s.prop[0x1FF] = lined ? 0x00080008 : 0x00080000;
++			if (hasPr && kid(pr, L"ln", x)) line(x, s);
++			if (styled && kid(st, L"fontRef", x) && color(x, fontRgb, al)) fontSet = true;
++			s.prop[0x7F] = 0x00040000; s.prop[0x3BF] = 0x00020000;
++			if (kid(n, L"txBody", tx)) text(tx, s, fontSet, fontRgb);
++			sh.shapes.push_back(s);
++		}
++		void name(XmlUtils::CXmlNode& n, Shape& s)
++		{
++			std::vector<XmlUtils::CXmlNode> r = kids(n);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				XmlUtils::CXmlNode c;
++				if (local(r[i].GetName()).compare(0, 2, L"nv") != 0 || !kid(r[i], L"cNvPr", c)) continue;
++				std::wstring a = c.GetAttribute(L"name"), d = c.GetAttribute(L"descr");
++				if (!a.empty()) s.str[0x380] = a;
++				if (!d.empty()) s.str[0x381] = d;
++				if (c.GetAttribute(L"hidden") == L"1") s.prop[0x3BF] = 0x00020002;
++				return;
++			}
++		}
++		// true when the fill is given (also when it is "none")
++		bool fill(XmlUtils::CXmlNode& n, Shape& s, bool& on)
++		{
++			std::vector<XmlUtils::CXmlNode> r = kids(n);
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				std::wstring t = local(r[i].GetName()); unsigned int c = 0, a = 65536; XmlUtils::CXmlNode x, y;
++				if (t == L"noFill") { on = false; return true; }
++				if (t == L"solidFill") { if (color(r[i], c, a)) { s.prop[0x181] = bgr(c); if (a < 65536) s.prop[0x182] = a; on = true; } return true; }
++				if (t == L"gradFill") { if (kid(r[i], L"gsLst", x) && kid(x, L"gs", y) && color(y, c, a)) { s.prop[0x181] = bgr(c); if (a < 65536) s.prop[0x182] = a; on = true; } return true; }
++				if (t == L"pattFill") { if (kid(r[i], L"bgClr", x) && color(x, c, a)) { s.prop[0x181] = bgr(c); on = true; } return true; }
++				if (t == L"blipFill") { if (blip(r[i], s, 0x186)) { s.prop[0x180] = 3; on = true; } return true; }
++			}
++			return false;
++		}
++		void line(XmlUtils::CXmlNode& n, Shape& s)
++		{
++			XmlUtils::CXmlNode x; unsigned int c = 0, a = 65536;
++			int w = n.GetAttributeInt(std::wstring(L"w"), 0);
++			if (w > 0) s.prop[0x1CB] = w;
++			if (kid(n, L"noFill", x)) { s.prop[0x1FF] = 0x00080000; return; }
++			if (kid(n, L"solidFill", x) && color(x, c, a)) { s.prop[0x1C0] = bgr(c); if (a < 65536) s.prop[0x1C1] = a; s.prop[0x1FF] = 0x00080008; }
++			if (kid(n, L"prstDash", x))
++			{
++				std::wstring d = x.GetAttribute(L"val");
++				int k = d == L"sysDash" ? 1 : d == L"sysDot" ? 2 : d == L"sysDashDot" ? 3 : d == L"sysDashDotDot" ? 4 : d == L"dot" ? 5 : d == L"dash" ? 6 : d == L"lgDash" ? 7 : d == L"dashDot" ? 8 : d == L"lgDashDot" ? 9 : d == L"lgDashDotDot" ? 10 : 0;
++				if (k) s.prop[0x1CE] = k;
++			}
++			for (int e = 0; e < 2; ++e)
++				if (kid(n, e ? L"tailEnd" : L"headEnd", x))
++				{
++					std::wstring d = x.GetAttribute(L"type");
++					int k = d == L"triangle" ? 1 : d == L"stealth" ? 2 : d == L"diamond" ? 3 : d == L"oval" ? 4 : d == L"arrow" ? 5 : 0;
++					if (k) s.prop[e ? 0x1D1 : 0x1D0] = k;
++				}
++		}
++		bool blip(XmlUtils::CXmlNode& n, Shape& s, int pid)
++		{
++			XmlUtils::CXmlNode b, x, y;
++			if (!kid(n, L"blip", b)) return false;
++			std::wstring id;
++			std::vector<std::wstring> an, av; b.GetAllAttributes(an, av);
++			for (size_t i = 0; i < an.size(); ++i) if (local(an[i]) == L"embed") id = av[i];
++			std::map<std::wstring, std::wstring>::iterator it = rels.m.find(id);
++			if (it == rels.m.end() || !NSFile::CFileBinary::Exists(it->second)) return false;
++			s.file = it->second; s.filePid = pid;
++			unsigned int c = 0, a = 0;
++			if (pid == 0x104 && kid(b, L"clrChange", x) && kid(x, L"clrFrom", y) && color(y, c, a)) s.prop[0x107] = bgr(c);
++			if (pid == 0x104 && kid(n, L"srcRect", x))
++			{
++				static const wchar_t* k[4] = { L"t", L"b", L"l", L"r" };
++				for (int i = 0; i < 4; ++i)
++				{
++					double v = x.GetAttributeDouble(std::wstring(k[i])) / 100000.;
++					if (v) s.prop[0x100 + i] = (unsigned int)(int)std::floor(v * 65536 + 0.5);
++				}
++			}
++			return true;
++		}
++		static bool hangul(const std::wstring& s) { for (size_t i = 0; i < s.size(); ++i) if (s[i] >= 0x1100) return true; return false; }
++		void rpr(XmlUtils::CXmlNode& n, FontSpec& f, const std::wstring& txt)
++		{
++			std::wstring v = n.GetAttribute(L"sz"); XmlUtils::CXmlNode x;
++			if (!v.empty()) f.size = _wtoi_(v) / 5;
++			v = n.GetAttribute(L"b"); if (!v.empty()) f.b = v == L"1" || v == L"true";
++			v = n.GetAttribute(L"i"); if (!v.empty()) f.i = v == L"1" || v == L"true";
++			v = n.GetAttribute(L"u"); if (!v.empty()) f.u = v != L"none";
++			v = n.GetAttribute(L"strike"); if (!v.empty()) f.s = v != L"noStrike";
++			unsigned int c = 0, a = 0;
++			if (kid(n, L"solidFill", x) && color(x, c, a)) { f.autoClr = false; f.rgb = c; }
++			for (int k = 0; k < 2; ++k)
++			{
++				bool ea = (k == 1) == hangul(txt);			// the one that fits the text wins (goes last)
++				if (kid(n, ea ? L"ea" : L"latin", x) || false)
++				{
++					std::wstring t = x.GetAttribute(L"typeface");
++					if (t == L"+mn-lt") t = theme().minorLt; else if (t == L"+mn-ea") t = theme().minorEa; else if (t == L"+mj-lt") t = theme().majorLt; else if (t == L"+mj-ea") t = theme().majorEa;
++					if (!t.empty()) f.name = t;
++				}
++			}
++		}
++		void text(XmlUtils::CXmlNode& n, Shape& s, bool fontSet, unsigned int fontRgb)
++		{
++			XmlUtils::CXmlNode bp, x, y;
++			if (kid(n, L"bodyPr", bp))
++			{
++				std::wstring a = bp.GetAttribute(L"anchor");
++				s.v = a == L"ctr" ? 2 : a == L"b" ? 3 : 1;
++				static const wchar_t* k[4] = { L"lIns", L"tIns", L"rIns", L"bIns" };
++				for (int i = 0; i < 4; ++i) if (!bp.GetAttribute(k[i]).empty()) s.prop[0x81 + i] = _wtoi_(bp.GetAttribute(k[i]));
++				if (bp.GetAttribute(L"wrap") == L"none") s.prop[0x85] = 2;
++				std::wstring vert = bp.GetAttribute(L"vert");
++				s.rot = vert == L"vert" || vert == L"eaVert" ? 3 : vert == L"vert270" ? 2 : vert == L"wordArtVert" ? 1 : 0;
++				if (kid(bp, L"spAutoFit", x)) s.prop[0xBF] = 0x000A000A; 
++			}
++			std::vector<XmlUtils::CXmlNode> r = kids(n);
++			bool first = true, algSet = false;
++			for (size_t i = 0; i < r.size(); ++i)
++			{
++				if (local(r[i].GetName()) != L"p") continue;
++				if (!first) { if (s.runs.empty()) s.runs.push_back(Run()); s.runs.back().text += L"\n"; }
++				first = false;
++				std::vector<XmlUtils::CXmlNode> k = kids(r[i]);
++				for (size_t j = 0; j < k.size(); ++j)
++				{
++					std::wstring t = local(k[j].GetName());
++					if (t == L"pPr" && !algSet)
++					{
++						std::wstring a = k[j].GetAttribute(L"algn");
++						if (!a.empty()) { s.h = a == L"ctr" ? 2 : a == L"r" ? 3 : a == L"just" ? 4 : a == L"dist" ? 7 : 1; algSet = true; }
++					}
++					if (t == L"br") { if (s.runs.empty()) s.runs.push_back(Run()); s.runs.back().text += L"\n"; }
++					if ((t != L"r" && t != L"fld") || !kid(k[j], L"t", x)) continue;
++					Run run; run.text = x.GetText();
++					if (run.text.empty()) continue;
++					run.font.name = hangul(run.text) && !theme().minorEa.empty() ? theme().minorEa : theme().minorLt;
++					if (fontSet) { run.font.autoClr = false; run.font.rgb = fontRgb; }
++					if (kid(k[j], L"rPr", y)) rpr(y, run.font, run.text);
++					if (!s.runs.empty() && s.runs.back().font == run.font) s.runs.back().text += run.text;
++					else s.runs.push_back(run);
++				}
++			}
++			std::vector<Run> keep;
++			for (size_t i = 0; i < s.runs.size(); ++i) if (!s.runs[i].text.empty()) keep.push_back(s.runs[i]);
++			if (keep.size() == 1 && keep[0].text.find_first_not_of(L"\n") == std::wstring::npos) keep.clear();
++			if (keep.size() > 1 && keep[0].font.name.empty()) { std::wstring t = keep[0].text; keep.erase(keep.begin()); keep[0].text = t + keep[0].text; }
++			s.runs = keep;
++			s.hasText = !s.runs.empty();
++		}
++	};
++
++	// ---------------------------------------------------------------- records
++	inline Bytes fopt(const Shape& s, int pib)
++	{
++		std::map<int, std::pair<unsigned int, Bytes> > p; Bytes complex, head;
++		for (std::map<int, unsigned int>::const_iterator i = s.prop.begin(); i != s.prop.end(); ++i) p[i->first].first = i->second;
++		if (pib > 0 && s.filePid) p[s.filePid].first = pib;
++		for (std::map<int, std::wstring>::const_iterator i = s.str.begin(); i != s.str.end(); ++i) { Bytes b; utf16(b, i->second.substr(0, 250)); p2(b, 0); p[i->first].first = (unsigned int)b.size(); p[i->first].second = b; }
++		for (std::map<int, std::pair<unsigned int, Bytes> >::iterator i = p.begin(); i != p.end(); ++i)
++		{
++			bool cplx = !i->second.second.empty();
++			p2(head, i->first | (cplx ? 0x8000 : (i->first == s.filePid && pib > 0) ? 0x4000 : 0)); p4(head, i->second.first);
++			add(complex, i->second.second);
++		}
++		Bytes r; hdr(r, 3 | ((unsigned int)p.size() << 4), 0xF00B, (unsigned int)(head.size() + complex.size()));
++		add(r, head); add(r, complex);
++		return r;
++	}
++	inline Bytes spContainer(const Shape& s, unsigned int spid, int pib)
++	{
++		Bytes in, r;
++		hdr(in, 2 | (s.mso << 4), 0xF00A, 8); p4(in, spid); p4(in, 0xA00 | s.flags);
++		add(in, fopt(s, pib));
++		hdr(in, 0, 0xF010, 18); for (int i = 0; i < 9; ++i) p2(in, s.a[i]);
++		hdr(in, 0, 0xF011, 0);
++		bool t = s.hasText || s.kind == Shape::Comment;
++		hdr(r, 0xF, 0xF004, (unsigned int)in.size() + (t ? 8 : 0));
++		add(r, in);
++		return r;
++	}
++	inline Bytes objRecord(const Shape& s, int id)
++	{
++		Bytes b; int ot = s.kind == Shape::Pic ? 8 : s.textBox ? 6 : 0x1E;
++		p2(b, 0x15); p2(b, 0x12); p2(b, ot); p2(b, id); p2(b, 0x6011); p4(b, 0); p4(b, 0); p4(b, 0);
++		if (ot == 8) { p2(b, 7); p2(b, 2); p2(b, 0xFFFF); p2(b, 8); p2(b, 2); p2(b, 0); }
++		p4(b, 0);
++		return b;
++	}
++
++	struct Raw : public XLS::BaseObject
++	{
++		static const XLS::ElementType type = XLS::typeMsoDrawing;
++		std::vector<std::pair<int, Bytes> > recs;
++		BASE_OBJECT_DEFINE_CLASS_NAME(Raw)
++		virtual XLS::BaseObjectPtr clone() { return XLS::BaseObjectPtr(new Raw(*this)); }
++		virtual const bool read(XLS::StreamCacheReaderPtr, XLS::BaseObject*, const bool) { return false; }
++		virtual const bool write(XLS::StreamCacheWriterPtr writer, XLS::BaseObject*)
++		{
++			for (size_t i = 0; i < recs.size(); ++i)
++			{	// long data goes on in Continue records
++				const Bytes& b = recs[i].second; size_t pos = 0; int t = recs[i].first;
++				do
++				{
++					size_t n = (std::min)(b.size() - pos, (size_t)8224);
++					XLS::CFRecordPtr rec = writer->getNextRecord(t);
++					if (n) rec->appendRawDataToStatic(&b[pos], n);
++					writer->storeNextRecord(rec);
++					pos += n; t = 0x3C;
++				} while (pos < b.size());
++			}
++			return true;
++		}
++	};
++	inline XLS::BaseObjectPtr raw(int type, const Bytes& b) { Raw* r = new Raw; r->recs.push_back(std::make_pair(type, b)); return XLS::BaseObjectPtr(r); }
++
++	// ---------------------------------------------------------------- pictures of the workbook
++	struct Blips
++	{
++		std::vector<std::wstring> files; std::vector<int> refs; std::map<std::wstring, int> idx;
++		int get(const std::wstring& f)
++		{
++			std::map<std::wstring, int>::iterator i = idx.find(f);
++			if (i != idx.end()) { refs[i->second - 1]++; return i->second; }
++			files.push_back(f); refs.push_back(1); idx[f] = (int)files.size();
++			return (int)files.size();
++		}
++		static void uid(const Bytes& d, unsigned char* out)
++		{
++			for (int k = 0; k < 2; ++k)
++			{
++				unsigned long long h = k ? 0x9E3779B97F4A7C15ULL : 0xCBF29CE484222325ULL;
++				for (size_t i = 0; i < d.size(); ++i) { h ^= d[i]; h *= 0x100000001B3ULL; h ^= k ? h >> 29 : 0; }
++				for (int j = 0; j < 8; ++j) out[k * 8 + j] = (unsigned char)(h >> (j * 8));
++			}
++		}
++		// converts a picture that BIFF8 cannot hold; set by the caller
++		typedef bool (*Convert)(const std::wstring& from, const std::wstring& to);
++		static Convert& convert() { static Convert c = 0; return c; }
++
++		static Bytes load(const std::wstring& f)
++		{
++			Bytes r; BYTE* p = 0; DWORD n = 0;
++			if (NSFile::CFileBinary::ReadAllBytes(f, &p, n) && p) r.assign(p, p + n);
++			if (p) delete[] p;
++			return r;
++		}
++		static unsigned int g4(const Bytes& b, size_t i) { return i + 4 <= b.size() ? b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | ((unsigned int)b[i + 3] << 24) : 0; }
++		static int kindOf(const Bytes& d)
++		{
++			if (d.size() > 3 && d[0] == 0xFF && d[1] == 0xD8) return 5;
++			if (d.size() > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N') return 6;
++			if (d.size() > 44 && g4(d, 0) == 1 && g4(d, 40) == 0x464D4520) return 2;
++			if (d.size() > 22 && g4(d, 0) == 0x9AC6CDD7) return 3;
++			return 0;
++		}
++		Bytes group(const std::vector<std::pair<int, int> >& clusters /* drawing id, shapes used */, unsigned int shapes, unsigned int drawings)
++		{
++			Bytes store, r, body;
++			for (size_t i = 0; i < files.size(); ++i)
++			{
++				Bytes d = load(files[i]); int k = kindOf(d);
++				if (!k && convert())
++				{
++					std::wstring to = files[i] + L".clc.png";
++					if (convert()(files[i], to)) { d = load(to); k = kindOf(d); }
++					NSFile::CFileBinary::Remove(to);
++				}
++				unsigned char id[16]; uid(d, id);
++				Bytes b;
++				if (k == 2 || k == 3)
++				{
++					int L = 0, T = 0, R = 0, B = 0; unsigned int w = 0, h = 0;
++					if (k == 2) { L = g4(d, 8); T = g4(d, 12); R = g4(d, 16); B = g4(d, 20); w = (g4(d, 32) - g4(d, 24)) * 360; h = (g4(d, 36) - g4(d, 28)) * 360; }
++					else
++					{
++						L = (short)(d[6] | d[7] << 8); T = (short)(d[8] | d[9] << 8); R = (short)(d[10] | d[11] << 8); B = (short)(d[12] | d[13] << 8);
++						int inch = d[14] | d[15] << 8; if (!inch) inch = 96;
++						w = (unsigned int)((R - L) * 914400. / inch); h = (unsigned int)((B - T) * 914400. / inch);
++						d.erase(d.begin(), d.begin() + 22);
++					}
++					hdr(b, (k == 2 ? 0x3D4 : 0x216) << 4, k == 2 ? 0xF01A : 0xF01B, (unsigned int)d.size() + 50);
++					b.insert(b.end(), id, id + 16);
++					p4(b, (unsigned int)d.size()); p4(b, L); p4(b, T); p4(b, R); p4(b, B); p4(b, w); p4(b, h); p4(b, (unsigned int)d.size()); b.push_back(0xFE); b.push_back(0xFE);
++				}
++				else
++				{
++					hdr(b, (k == 6 ? 0x6E0 : 0x46A) << 4, k == 6 ? 0xF01E : 0xF01D, (unsigned int)d.size() + 17);
++					b.insert(b.end(), id, id + 16); b.push_back(0xFF);
++					if (!k) k = 5;
++				}
++				add(b, d);
++				hdr(store, 2 | (k << 4), 0xF007, (unsigned int)b.size() + 36);
++				store.push_back(k); store.push_back(k == 2 || k == 3 ? 4 : k); store.insert(store.end(), id, id + 16); p2(store, 0xFF); p4(store, (unsigned int)b.size()); p4(store, refs[i]); p4(store, 0); p4(store, 0);
++				add(store, b);
++			}
++			unsigned int n = (unsigned int)clusters.size();
++			hdr(body, 0, 0xF006, 16 + n * 8);
++			p4(body, (n + 1) * 1024); p4(body, n + 1); p4(body, shapes); p4(body, drawings);
++			for (unsigned int i = 0; i < n; ++i) { p4(body, clusters[i].first); p4(body, clusters[i].second); }
++			if (!files.empty()) { hdr(body, 0xF | ((unsigned int)files.size() << 4), 0xF001, (unsigned int)store.size()); add(body, store); }
++			hdr(body, 0x33, 0xF00B, 18); p2(body, 0xBF); p4(body, 0x00080008); p2(body, 0x181); p4(body, 0x08000041); p2(body, 0x1C0); p4(body, 0x08000040);
++			hdr(body, 0x40, 0xF11E, 16); p4(body, 0x0800000D); p4(body, 0x0800000C); p4(body, 0x08000017); p4(body, 0x100000F7);
++			hdr(r, 0xF, 0xF000, (unsigned int)body.size());
++			add(r, body);
++			return r;
++		}
++	};
++} // namespace ClcXls
+diff --git a/OOXML/XlsxFormat/Drawing/XlsxDrawing.cpp b/OOXML/XlsxFormat/Drawing/XlsxDrawing.cpp
+index c27722f4..c75abc47 100644
+--- a/OOXML/XlsxFormat/Drawing/XlsxDrawing.cpp
++++ b/OOXML/XlsxFormat/Drawing/XlsxDrawing.cpp
+@@ -294,6 +294,8 @@ namespace OOX
+ 				wsObjects = static_cast<XLS::OBJECTS*>(worksheet->m_OBJECTS.get());
+ 			for(auto anchor : m_arrItems)
+ 			{
++				if(!anchor->m_oElement.IsInit() || !anchor->m_oElement->is<PPTX::Logic::GraphicFrame>())
++					continue; // clocell: pictures and shapes are written by ClcXls.h
+ 
+ 				auto drawing = new XLS::MsoDrawing(false);
+ 				auto drawingPtr = XLS::MsoDrawingPtr(drawing);
+diff --git a/OOXML/XlsxFormat/Styles/CellStyles.cpp b/OOXML/XlsxFormat/Styles/CellStyles.cpp
+index 01623113..f9bbc6f8 100644
+--- a/OOXML/XlsxFormat/Styles/CellStyles.cpp
++++ b/OOXML/XlsxFormat/Styles/CellStyles.cpp
+@@ -119,7 +119,14 @@ namespace OOX
+ 			if (m_oXfId.IsInit())
+ 				ptr->ixfe = m_oXfId->GetValue() + 16;
+ 
+-			if (m_oName.IsInit())
++			if (m_oBuiltinId.IsInit() && m_oBuiltinId->GetValue() < 10)
++			{	// clocell: the ten built-in styles keep their number; "Normal" is always format 0
++				ptr->fBuiltIn = true;
++				ptr->builtInData.istyBuiltIn = m_oBuiltinId->GetValue();
++				ptr->builtInData.iLevel = m_oILevel.IsInit() ? m_oILevel->GetValue() : 255;
++				if (m_oBuiltinId->GetValue() == 0) ptr->ixfe = 0;
++			}
++			else if (m_oName.IsInit())
+ 			{
+ 				ptr->fBuiltIn = false;
+ 				ptr->user = m_oName.get();
+diff --git a/OOXML/XlsxFormat/Styles/Colors.cpp b/OOXML/XlsxFormat/Styles/Colors.cpp
+index bc333d70..fd5c6941 100644
+--- a/OOXML/XlsxFormat/Styles/Colors.cpp
++++ b/OOXML/XlsxFormat/Styles/Colors.cpp
+@@ -132,7 +132,7 @@ namespace OOX
+ 			if(m_oIndexedColors.IsInit())
+ 			{
+ 				for(auto i : m_oIndexedColors->mapIndexedColors)
+-					ptr->rgColor.push_back(i.second->toXLS());
++					if(i.first >= 8 && i.first < 64) ptr->rgColor.push_back(i.second->toXLS()); // clocell: the record holds entries 8..63
+ 			}
+ 
+ 			return XLS::BaseObjectPtr(ptr);
+diff --git a/OOXML/XlsxFormat/Styles/Fonts.cpp b/OOXML/XlsxFormat/Styles/Fonts.cpp
+index 089cd192..53f1a2d9 100644
+--- a/OOXML/XlsxFormat/Styles/Fonts.cpp
++++ b/OOXML/XlsxFormat/Styles/Fonts.cpp
+@@ -42,6 +42,7 @@
+ #include "../../XlsbFormat/Biff12_unions/FONTS.h"
+ 
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Font.h"
++#include "../Drawing/ClcXls.h"
+ 
+ namespace OOX
+ {
+@@ -319,6 +320,8 @@ namespace OOX
+ 			{
+ 				ptr->icv = m_oColor->m_oIndexed->GetValue();
+ 			}
++			else
++				ptr->icv = 0x7FFF; // clocell: automatic
+ 
+ 			if(m_oBold.IsInit() && m_oBold->ToBool())
+ 				ptr->bls = 0x02BC;
+@@ -355,6 +358,8 @@ namespace OOX
+ 				ptr->bCharSet = m_oCharset->m_oCharset->GetValue();
+ 			if(m_oRFont.IsInit())
+ 				ptr->fontName = m_oRFont->m_sVal.get();
++			if(!m_oCharset.IsInit())
++				ptr->bCharSet = ClcXls::Reader::hangul(ptr->fontName) ? 129 : 0; // clocell: was Russian
+ 			return XLS::BaseObjectPtr(ptr);
+ 		}
+ 		EElementType CFont::getType () const
+diff --git a/OOXML/XlsxFormat/Styles/XlsxStyles.cpp b/OOXML/XlsxFormat/Styles/XlsxStyles.cpp
+index a7148630..0c478a79 100644
+--- a/OOXML/XlsxFormat/Styles/XlsxStyles.cpp
++++ b/OOXML/XlsxFormat/Styles/XlsxStyles.cpp
+@@ -73,6 +73,7 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/DXF.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/XFExt.h"
++#include "../Drawing/ClcXls.h"
+ 
+ namespace OOX
+ {
+@@ -348,6 +349,78 @@ namespace OOX
+ 			}
+ 		}
+ 
++		// clocell: BIFF8 cells can only point at 56 colours. Keep the palette of the file, give every colour in use
++		// an entry (exact when there is room, the nearest one otherwise).
++		static void clcPalette(CStyles* st)
++		{
++			unsigned int pal[64]; bool used[64];
++			for(int i = 0; i < 64; ++i)
++			{
++				unsigned char r = 0, g = 0, b = 0, a = 0;
++				CIndexedColors::GetDefaultRGBAByIndex(i, r, g, b, a);
++				pal[i] = (r << 16) | (g << 8) | b; used[i] = i < 8;
++			}
++			if(st->m_oColors.IsInit() && st->m_oColors->m_oIndexedColors.IsInit())
++				for(auto i : st->m_oColors->m_oIndexedColors->mapIndexedColors)
++					if(i.first >= 8 && i.first < 64 && i.second && i.second->m_oRgb.IsInit())
++						pal[i.first] = (i.second->m_oRgb->Get_R() << 16) | (i.second->m_oRgb->Get_G() << 8) | i.second->m_oRgb->Get_B();
++
++			std::vector<CColor*> all;
++			auto put = [&](nullable<CColor>& c) { if(c.IsInit()) all.push_back(c.GetPointer()); };
++			if(st->m_oFonts.IsInit())
++				for(auto i : st->m_oFonts->m_arrItems) if(i) put(i->m_oColor);
++			if(st->m_oFills.IsInit())
++				for(auto i : st->m_oFills->m_arrItems)
++					if(i && i->m_oPatternFill.IsInit()) { put(i->m_oPatternFill->m_oFgColor); put(i->m_oPatternFill->m_oBgColor); }
++			auto putB = [&](nullable<CBorderProp>& b) { if(b.IsInit()) put(b->m_oColor); };
++			if(st->m_oBorders.IsInit())
++				for(auto i : st->m_oBorders->m_arrItems)
++					if(i) { putB(i->m_oTop); putB(i->m_oBottom); putB(i->m_oStart); putB(i->m_oEnd); putB(i->m_oDiagonal); }
++
++			std::vector<std::pair<CColor*, unsigned int> > want;
++			for(auto c : all)
++			{
++				if(c->m_oRgb.IsInit())
++					want.push_back(std::make_pair(c, (unsigned int)((c->m_oRgb->Get_R() << 16) | (c->m_oRgb->Get_G() << 8) | c->m_oRgb->Get_B())));
++				else if(c->m_oThemeColor.IsInit())
++				{
++					unsigned int v = ClcXls::theme().byIndex((int)c->m_oThemeColor->m_eValue);
++					if(c->m_oTint.IsInit()) v = ClcXls::tint(v, c->m_oTint->GetValue());
++					want.push_back(std::make_pair(c, v));
++				}
++				else if(c->m_oIndexed.IsInit() && c->m_oIndexed->GetValue() < 64)
++					used[c->m_oIndexed->GetValue()] = true;
++			}
++			for(int pass = 0; pass < 2; ++pass)
++				for(auto& w : want)
++				{
++					int hit = -1;
++					for(int i = 8; i < 64 && hit < 0; ++i) if(pal[i] == w.second) hit = i;
++					if(hit < 0 && pass)
++					{
++						for(int i = 8; i < 64 && hit < 0; ++i)			// first the entries that only repeat another one
++							for(int k = 8; k < i && !used[i]; ++k) if(pal[k] == pal[i]) { hit = i; break; }
++						for(int i = 63; i >= 8 && hit < 0; --i) if(!used[i]) hit = i;
++						if(hit >= 0) pal[hit] = w.second;
++						else hit = ClcXls::nearest(pal, w.second);
++					}
++					if(hit < 0) continue;
++					used[hit] = true;
++					w.first->m_oIndexed.Init();
++					w.first->m_oIndexed->SetValue(hit);
++				}
++			st->m_oColors.Init();
++			st->m_oColors->m_oIndexedColors.Init();
++			for(int i = 8; i < 64; ++i)
++			{
++				auto c = new CRgbColor;
++				c->m_oRgb.Init();
++				c->m_oRgb->Set_A(255); c->m_oRgb->Set_R((pal[i] >> 16) & 255); c->m_oRgb->Set_G((pal[i] >> 8) & 255); c->m_oRgb->Set_B(pal[i] & 255);
++				st->m_oColors->m_oIndexedColors->m_arrItems.push_back(c);
++				st->m_oColors->m_oIndexedColors->mapIndexedColors.insert(std::make_pair(i, c));
++				ClcXls::palette()[i] = pal[i];
++			}
++		}
+ 		void CStyles::toXLS(XLS::BaseObjectPtr globalsStreamPtr)
+ 		{
+ 			auto workbookPtr = static_cast<XLS::GlobalsSubstream*>(globalsStreamPtr.get());
+@@ -355,25 +428,10 @@ namespace OOX
+ 			workbookPtr->m_Formating = XLS::BaseObjectPtr(FormatPtr);
+ 			auto globalInfo = workbookPtr->global_info_;
+ 			//prepare colors
+-			if(m_oColors.IsInit() &&(!m_oColors->m_oIndexedColors.IsInit()))
+-				m_oColors.reset();
+-			if(!m_oColors.IsInit())
+-			{
+-				m_oColors = OOX::Spreadsheet::CColors();
+-				m_oColors->m_oIndexedColors.Init();
+-				m_oColors->m_oMruColors.Init();
+-				MapColors(m_oColors.get());
+-			}
++			clcPalette(this);
+ 			FormatPtr->m_Palette = m_oColors->toXLS();
+ 			if (m_oFonts.IsInit())
+ 			{
+-				for(auto i : m_oFonts->m_arrItems)
+-				{
+-					if(i->m_oColor.IsInit() && i->m_oColor->m_oRgb.IsInit())
+-					{
+-						i->m_oColor->m_oIndexed = GetClrIndex(m_oColors.get(), i->m_oColor->m_oRgb.get());
+-					}
+-				}
+ 				FormatPtr->m_arFonts = m_oFonts->toXLS();
+ 			}
+ 			if (m_oNumFmts.IsInit())
+@@ -453,66 +511,33 @@ namespace OOX
+ 			}
+ 
+ 			auto CastedPtr = static_cast<XLS::XFS*>(XFSPtr.get());
+-			if(m_oCellStyleXfs.IsInit())
++			auto setFills = [&](std::vector<CXfs*>& from, std::vector<XLS::BaseObjectPtr>& to)
+ 			{
+-				for(auto i = 0; i < m_oCellStyleXfs->m_arrItems.size(); i++)
++				// EPatternType -> fls
++				static const unsigned char fls[19] = { 7, 3, 9, 5, 10, 8, 6, 18, 17, 13, 4, 15, 11, 16, 14, 12, 2, 0, 1 };
++				for(size_t i = 0; i < from.size() && i < to.size(); i++)
+ 				{
+-					if(CastedPtr->m_arCellStyles.size() > i)
+-					{
+-						if(m_oCellStyleXfs->m_arrItems[i]->m_oFillId.IsInit() &&
+-							m_oFills->m_arrItems.size() > m_oCellStyleXfs->m_arrItems[i]->m_oFillId->GetValue())
+-						{
+-							auto xf = static_cast<XLS::XF*>(CastedPtr->m_arCellStyles[i].get());
+-							auto xfFill = m_oFills->m_arrItems[m_oCellStyleXfs->m_arrItems[i]->m_oFillId->GetValue()];
+-							if(xfFill->m_oPatternFill.IsInit())
+-							{
+-								if(xfFill->m_oPatternFill->m_oBgColor.IsInit())
+-								{
+-								if(xfFill->m_oPatternFill->m_oBgColor->m_oIndexed.IsInit())
+-									xf->fill.icvBack = xfFill->m_oPatternFill->m_oBgColor->m_oIndexed->GetValue();
+-								if(xfFill->m_oPatternFill->m_oFgColor->m_oIndexed.IsInit())
+-									xf->fill.icvFore = xfFill->m_oPatternFill->m_oFgColor->m_oIndexed->GetValue();
+-								}
+-							}
+-						}
+-					}
++					if(!from[i]->m_oFillId.IsInit() || m_oFills->m_arrItems.size() <= from[i]->m_oFillId->GetValue())
++						continue;
++					auto xf = static_cast<XLS::XF*>(to[i].get());
++					auto xfFill = m_oFills->m_arrItems[from[i]->m_oFillId->GetValue()];
++					if(!xfFill->m_oPatternFill.IsInit())
++						continue;
++					auto pattern = &xfFill->m_oPatternFill;
++					if((*pattern)->m_oPatternType.IsInit() && (int)(*pattern)->m_oPatternType->m_eValue < 19)
++						xf->fill.fls = fls[(int)(*pattern)->m_oPatternType->m_eValue];
++					else if((*pattern)->m_oFgColor.IsInit() || (*pattern)->m_oBgColor.IsInit())
++						xf->fill.fls = 1;
++					if((*pattern)->m_oBgColor.IsInit() && (*pattern)->m_oBgColor->m_oIndexed.IsInit())
++						xf->fill.icvBack = (*pattern)->m_oBgColor->m_oIndexed->GetValue();
++					if((*pattern)->m_oFgColor.IsInit() && (*pattern)->m_oFgColor->m_oIndexed.IsInit())
++						xf->fill.icvFore = (*pattern)->m_oFgColor->m_oIndexed->GetValue();
+ 				}
+-			}
++			};
++			if(m_oCellStyleXfs.IsInit())
++				setFills(m_oCellStyleXfs->m_arrItems, CastedPtr->m_arCellStyles);
+ 			if(m_oCellXfs.IsInit())
+-			{
+-				for(auto i = 0; i < m_oCellXfs->m_arrItems.size(); i++)
+-				{
+-					if(CastedPtr->m_arCellXFs.size() > i)
+-					{
+-						if(m_oCellXfs->m_arrItems[i]->m_oFillId.IsInit() &&
+-							m_oFills->m_arrItems.size() > m_oCellXfs->m_arrItems[i]->m_oFillId->GetValue())
+-						{
+-							auto xf = static_cast<XLS::XF*>(CastedPtr->m_arCellXFs[i].get());
+-							auto xfFill = m_oFills->m_arrItems[m_oCellXfs->m_arrItems[i]->m_oFillId->GetValue()];
+-							if(xfFill->m_oPatternFill.IsInit())
+-							{
+-								if(xfFill->m_oPatternFill->m_oBgColor.IsInit() && xfFill->m_oPatternFill->m_oBgColor->m_oIndexed.IsInit())
+-									xf->fill.icvBack = xfFill->m_oPatternFill->m_oBgColor->m_oIndexed->GetValue();
+-								if(xfFill->m_oPatternFill->m_oFgColor.IsInit() && xfFill->m_oPatternFill->m_oFgColor->m_oIndexed.IsInit())
+-									xf->fill.icvFore = xfFill->m_oPatternFill->m_oFgColor->m_oIndexed->GetValue();
+-								if(xfFill->m_oPatternFill->m_oPatternType.IsInit())
+-								{
+-									if(xfFill->m_oPatternFill->m_oPatternType->m_eValue == SimpleTypes::Spreadsheet::EPatternType::patterntypeSolid)
+-										xf->fill.fls = 1;
+-									else if(xfFill->m_oPatternFill->m_oPatternType->m_eValue == SimpleTypes::Spreadsheet::EPatternType::patterntypeGray0625)
+-										xf->fill.fls =  12;
+-									else if(xfFill->m_oPatternFill->m_oPatternType->m_eValue == SimpleTypes::Spreadsheet::EPatternType::patterntypeGray125)
+-										xf->fill.fls =  11;
+-									else if(xfFill->m_oPatternFill->m_oPatternType->m_eValue == SimpleTypes::Spreadsheet::EPatternType::patterntypeDarkGray)
+-										xf->fill.fls =  3;
+-									else if(xfFill->m_oPatternFill->m_oPatternType->m_eValue == SimpleTypes::Spreadsheet::EPatternType::patterntypeNone)
+-										xf->fill.fls =  0;
+-								}
+-							}
+-						}
+-					}
+-				}
+-			}
++				setFills(m_oCellXfs->m_arrItems, CastedPtr->m_arCellXFs);
+ 		}
+ 		void ProcessBorderProp(CBorderProp* prop, unsigned char& DgPtr, unsigned char& icvPtr)
+ 		{
+@@ -592,6 +617,8 @@ namespace OOX
+ 			}
+ 			if(prop->m_oColor.IsInit() && prop->m_oColor->m_oIndexed.IsInit())
+ 				icvPtr = prop->m_oColor->m_oIndexed->GetValue();
++			else if(DgPtr)
++				icvPtr = 0x40; // clocell: automatic, not black by accident
+ 		}
+ 		void CStyles::SetBordersXLS(XLS::BaseObjectPtr XFSPtr, XLS::BaseObjectPtr workbookPtr)
+ 		{
+diff --git a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
+index f0550a3d..e13e0b0f 100644
+--- a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
++++ b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
+@@ -39,6 +39,7 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgList.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgArea3d.h"
+ #include "../../Common/SimpleTypes_Shared.h"
+ 
+ namespace OOX
+@@ -173,8 +174,21 @@ namespace OOX
+ 				name->Name_bin = m_oName.get();
+ 			else
+ 				name->Name_bin = L"";
++			// clocell: print area, print titles ... are built-in names in BIFF8: one character, not text
++			if (m_oName.IsInit() && m_oName->compare(0, 6, L"_xlnm.") == 0)
++			{
++				static const wchar_t* builtin[14] = { L"Consolidate_Area", L"Auto_Open", L"Auto_Close", L"Extract", L"Database", L"Criteria", L"Print_Area", L"Print_Titles",
++					L"Recorder", L"Data_Form", L"Auto_Activate", L"Auto_Deactivate", L"Sheet_Title", L"_FilterDatabase" };
++				for (int k = 0; k < 14; ++k)
++					if (m_oName->substr(6) == builtin[k])
++					{
++						name->fBuiltin = true;
++						name->Name_bin = std::wstring(1, (wchar_t)k);
++						if (k == 13) name->fHidden = true;
++					}
++			}
+ 			if(m_oLocalSheetId.IsInit())
+-				name->itab = m_oLocalSheetId->GetValue();
++				name->itab = m_oLocalSheetId->GetValue() + 1; // clocell: 0 means the whole book
+ 			if(m_oPublishToServer.IsInit())
+ 				name->fPublished = m_oPublishToServer->GetValue();
+ 			if(m_oFunctionGroupId.IsInit())
+@@ -200,6 +214,13 @@ namespace OOX
+ 			if(m_oRef.IsInit())
+ 				name->rgce.parseStringFormula(m_oRef.get(), L"NameParsedFormula");
+ 			parseFmlaValueType(name->rgce);
++			if(name->fBuiltin) // clocell: built-in names hold fixed areas only ("$1:$2" came out as relative)
++				for(auto& p : name->rgce.rgce.sequence)
++				{
++					XLS::PtgArea3d* a = dynamic_cast<XLS::PtgArea3d*>(p.get());
++					if(!a) continue;
++					a->area.rowFirstRelative = a->area.rowLastRelative = a->area.columnFirstRelative = a->area.columnLastRelative = false;
++				}
+ 
+ 			return namePtr;
+ 		}
+diff --git a/OOXML/XlsxFormat/Worksheets/Cols.cpp b/OOXML/XlsxFormat/Worksheets/Cols.cpp
+index 0bc87c36..4fe7da56 100644
+--- a/OOXML/XlsxFormat/Worksheets/Cols.cpp
++++ b/OOXML/XlsxFormat/Worksheets/Cols.cpp
+@@ -141,7 +141,7 @@ namespace OOX
+ 			XLS::BaseObjectPtr CCol::toXLS()
+ 			{
+ 				auto colInfo = new XLS::ColInfo;
+-				if(m_oMax.IsInit() && m_oMax->GetValue() <= 255)
++				if(m_oMax.IsInit() && m_oMax->GetValue() <= 256)
+ 					colInfo->colLast = m_oMax->m_eValue - 1;
+ 				else
+ 					colInfo->colLast = 255;
+@@ -152,12 +152,16 @@ namespace OOX
+ 				if (m_oWidth.IsInit())
+ 				{
+ 					if(m_oWidth->GetValue() > 0)
+-						colInfo->coldx = m_oWidth->GetValue() * 256;
++						colInfo->coldx = m_oWidth->GetValue() * 256 + 0.5;
+ 				}
+ 				else
+ 					colInfo->coldx = 2304;
++				colInfo->ixfe = 15;
+ 				if(m_oStyle.IsInit())
+-					colInfo->ixfe = m_oStyle->m_eValue + 15;
++				{
++					colInfo->ixfe = m_oStyle->m_eValue;
++					colInfo->clcCellXf = true;
++				}
+ 				if(m_oHidden.IsInit())
+ 					colInfo->fHidden = m_oHidden->ToBool();
+ 				if(m_oCustomWidth.IsInit())
+@@ -395,7 +399,7 @@ namespace OOX
+ 				auto cols = new XLS::COLUMNS;
+ 				for(auto i:m_arrItems)
+ 				{
+-					if(!((i->m_oMax.IsInit() && i->m_oMax->GetValue() > 255) || (i->m_oMin.IsInit() && i->m_oMin->GetValue() > 255)))
++					if(!(i->m_oMin.IsInit() && i->m_oMin->GetValue() > 256)) // clocell: a range that goes past the last column is cut, not dropped
+ 						cols->m_colInfos.push_back(i->toXLS());
+ 				}
+ 
+diff --git a/OOXML/XlsxFormat/Worksheets/SheetData.cpp b/OOXML/XlsxFormat/Worksheets/SheetData.cpp
+index 9a8142ad..f60b0166 100644
+--- a/OOXML/XlsxFormat/Worksheets/SheetData.cpp
++++ b/OOXML/XlsxFormat/Worksheets/SheetData.cpp
+@@ -2878,26 +2878,20 @@ namespace OOX
+ 				return;
+ 			bool isReal = false;
+ 			double realCache = 0;
++			// clocell: a cell without a type is a number; negative fractions and big whole numbers were lost here
++			bool hasNumber = false;
+ 			if(!m_oType.IsInit())
+ 			{
+ 				m_oType.Init();
+-				m_oType->SetValue(SimpleTypes::Spreadsheet::celltypeStr);
+-				if(m_oValue.IsInit())
+-					m_oType->SetValue(processCellType(m_oValue.get().m_sText, isReal, realCache));
++				m_oType->SetValue(SimpleTypes::Spreadsheet::celltypeNumber);
+ 			}
+-			else
++			if(m_oType->GetValue() == SimpleTypes::Spreadsheet::celltypeNumber && m_oValue.IsInit() && !m_oValue->m_sText.empty())
+ 			{
+-				if(m_oType->GetValue() == SimpleTypes::Spreadsheet::celltypeNumber && m_oValue.IsInit())
+-				{
+-					wchar_t *tail;
+-					double tempVal = std::wcstod(m_oValue->m_sText.c_str(), &tail);
+-					if(*tail == L'\0')
+-					{
+-						realCache = tempVal;
+-						tempVal -= (int)tempVal;
+-						isReal =  tempVal > 0;
+-					}
+-				}
++				wchar_t *tail;
++				realCache = std::wcstod(m_oValue->m_sText.c_str(), &tail);
++				hasNumber = *tail == L'\0';
++				if(!hasNumber) realCache = 0;
++				isReal = !(realCache == std::floor(realCache) && std::fabs(realCache) < 536870912.);
+ 			}
+ 			auto cellType = m_oType->GetValue();
+ 			if(SharedFormulasRef::ArrayRefsLocations && SharedFormulasRef::ArrayRefsLocations->size())
+@@ -2919,7 +2913,16 @@ namespace OOX
+ 				{
+ 					case SimpleTypes::Spreadsheet::celltypeNumber:
+ 					{
+-						if(isReal)
++						if(!hasNumber)
++						{
++							auto CellBlank = new XLS::Blank;
++							CellBlank->cell.rw = CellReference.row;
++							CellBlank->cell.col = CellReference.column;
++							if(m_oStyle.IsInit())
++								CellBlank->cell.ixfe = m_oStyle.get();
++							castedPtr->cellContent = XLS::BaseObjectPtr(CellBlank);
++						}
++						else if(isReal)
+ 						{
+ 
+ 							auto  cellNumber = new XLS::Number;
+@@ -3028,6 +3031,17 @@ namespace OOX
+ 					case SimpleTypes::Spreadsheet::celltypeStr:
+ 					{
+ 
++							if(m_oValue.IsInit() && !m_oValue->m_sText.empty())
++							{
++								auto CellLabel = new XLS::Label;
++								CellLabel->cell.rw = CellReference.row;
++								CellLabel->cell.col = CellReference.column;
++								if(m_oStyle.IsInit())
++									CellLabel->cell.ixfe = m_oStyle.get();
++								CellLabel->st = m_oValue->m_sText;
++								castedPtr->cellContent = XLS::BaseObjectPtr(CellLabel);
++								break;
++							}
+ 							auto CellBlank = new XLS::Blank;
+ 							CellBlank->cell.rw = CellReference.row;
+ 							CellBlank->cell.col = CellReference.column;
+@@ -5232,6 +5246,19 @@ namespace OOX
+ 			if(row->m_oR.IsInit() && row->m_oR->GetValue() > 65535)
+ 				return;
+ 			groupPtr->m_arRows.push_back(row->toXLS());
++			{	// clocell: first and one past the last column in use
++				auto rec = static_cast<XLS::Row*>(groupPtr->m_arRows.back().get());
++				int from = 256, to = 0;
++				for(auto cell : row->m_arrItems)
++				{
++					int c = -1;
++					if(cell->m_oCol.IsInit()) c = cell->m_oCol.get();
++					else if(cell->m_oRef.IsInit()) c = XLS::CellRef(std::wstring(cell->m_oRef.get().begin(), cell->m_oRef.get().end())).column;
++					if(c < 0 || c > 255) continue;
++					from = (std::min)(from, c); to = (std::max)(to, c + (cell->m_oRepeated.IsInit() ? (int)cell->m_oRepeated.get() : 1));
++				}
++				if(to > 0) { rec->colMic = from; rec->colMac = (std::min)(to, 256); }
++			}
+ 			for(auto cell : row->m_arrItems)
+ 			{
+ 				processCell(cell, groupPtr, shared_formulas_locations_ref);
+diff --git a/OOXML/XlsxFormat/Worksheets/Worksheet.cpp b/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
+index 3134fa4d..3102843d 100644
+--- a/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
++++ b/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
+@@ -71,6 +71,13 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Feature11.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/List12.h"
+ 
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/GLOBALS.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/COLUMNS.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/DefaultRowHeight.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/DefColWidth.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Guts.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/WsBool.h"
++#include "../Drawing/ClcXls.h"
+ #include "../../../OdfFile/Common/logging.h"
+ 
+ namespace OOX
+@@ -380,6 +387,181 @@ namespace OOX
+ 			}
+ 
+ 		}
++		// clocell: settings the BIFF8 writer left out
++		static void clcSheetSettings(CWorksheet* ws, XLS::WorksheetSubstream* out)
++		{
++			auto globals = new XLS::GLOBALS;
++			out->m_GLOBALS = XLS::BaseObjectPtr(globals);
++
++			auto rowHeight = new XLS::DefaultRowHeight;
++			globals->m_DefaultRowHeight = XLS::BaseObjectPtr(rowHeight);
++			rowHeight->miyRw = 270;
++			auto cols = static_cast<XLS::COLUMNS*>(out->m_COLUMNS.get());
++			if (!cols)
++			{
++				cols = new XLS::COLUMNS;
++				out->m_COLUMNS = XLS::BaseObjectPtr(cols);
++			}
++			int levelRow = 0, levelCol = 0;
++			if (ws->m_oSheetFormatPr.IsInit())
++			{
++				auto f = &ws->m_oSheetFormatPr;
++				if ((*f)->m_oDefaultRowHeight.IsInit())
++					rowHeight->miyRw = (_INT16)(*(*f)->m_oDefaultRowHeight * 20. + 0.5);
++				if ((*f)->m_oCustomHeight.IsInit()) rowHeight->fUnsynced = *(*f)->m_oCustomHeight;
++				if ((*f)->m_oZeroHeight.IsInit()) rowHeight->fDyZero = *(*f)->m_oZeroHeight;
++				if ((*f)->m_oOutlineLevelRow.IsInit()) levelRow = *(*f)->m_oOutlineLevelRow;
++				if ((*f)->m_oOutlineLevelCol.IsInit()) levelCol = *(*f)->m_oOutlineLevelCol;
++				auto def = new XLS::DefColWidth;
++				cols->m_DefColWidth = XLS::BaseObjectPtr(def);
++				def->cchdefColWidth = (*f)->m_oBaseColWidth.IsInit() ? *(*f)->m_oBaseColWidth : 8;
++				if ((*f)->m_oDefaultColWidth.IsInit() && *(*f)->m_oDefaultColWidth > 0)
++				{	// StandardWidth, for columns without a width of their own
++					ClcXls::Bytes b; ClcXls::p2(b, (unsigned int)(*(*f)->m_oDefaultColWidth * 256 + 0.5));
++					out->m_DxGCol = ClcXls::raw(0x99, b);
++				}
++			}
++			if (levelRow || levelCol)
++			{
++				auto guts = new XLS::Guts;
++				globals->m_Guts = XLS::BaseObjectPtr(guts);
++				if (levelRow) guts->iLevelRwMac = levelRow + 1;
++				if (levelCol) guts->iLevelColMac = levelCol + 1;
++			}
++			static bool notDialog = false;
++			auto wsBool = new XLS::WsBool(notDialog);
++			globals->m_WsBool = XLS::BaseObjectPtr(wsBool);
++			if (ws->m_oSheetPr.IsInit())
++			{
++				if (ws->m_oSheetPr->m_oPageSetUpPr.IsInit() && ws->m_oSheetPr->m_oPageSetUpPr->m_oFitToPage.IsInit())
++					wsBool->fFitToPage = ws->m_oSheetPr->m_oPageSetUpPr->m_oFitToPage->ToBool();
++				if (ws->m_oSheetPr->m_oOutlinePr.IsInit())
++				{
++					if (ws->m_oSheetPr->m_oOutlinePr->m_oSummaryBelow.IsInit()) wsBool->fRowSumsBelow = ws->m_oSheetPr->m_oOutlinePr->m_oSummaryBelow->ToBool();
++					if (ws->m_oSheetPr->m_oOutlinePr->m_oSummaryRight.IsInit()) wsBool->fColSumsRight = ws->m_oSheetPr->m_oOutlinePr->m_oSummaryRight->ToBool();
++				}
++			}
++			if (ws->m_oRowBreaks.IsInit() && !ws->m_oRowBreaks->m_arrItems.empty())
++			{
++				ClcXls::Bytes b; int n = 0;
++				for (auto i : ws->m_oRowBreaks->m_arrItems)
++					if (i && i->m_oId.IsInit() && i->m_oId->GetValue() <= 65535 && n < 1026) { ClcXls::p2(b, i->m_oId->GetValue()); ClcXls::p2(b, 0); ClcXls::p2(b, 255); ++n; }
++				ClcXls::Bytes h; ClcXls::p2(h, n); ClcXls::add(h, b);
++				if (n) globals->m_HorizontalPageBreaks = ClcXls::raw(0x1B, h);
++			}
++			if (ws->m_oColBreaks.IsInit() && !ws->m_oColBreaks->m_arrItems.empty())
++			{
++				ClcXls::Bytes b; int n = 0;
++				for (auto i : ws->m_oColBreaks->m_arrItems)
++					if (i && i->m_oId.IsInit() && i->m_oId->GetValue() <= 255) { ClcXls::p2(b, i->m_oId->GetValue()); ClcXls::p2(b, 0); ClcXls::p2(b, 65535); ++n; }
++				ClcXls::Bytes h; ClcXls::p2(h, n); ClcXls::add(h, b);
++				if (n) globals->m_VerticalPageBreaks = ClcXls::raw(0x1A, h);
++			}
++			if (ws->m_oPrintOptions.IsInit())
++			{
++				ClcXls::Bytes on; ClcXls::p2(on, 1);
++				if (ws->m_oPrintOptions->m_oHeadings.IsInit() && ws->m_oPrintOptions->m_oHeadings->ToBool()) globals->m_clcPrintRowCol = ClcXls::raw(0x2A, on);
++				if (ws->m_oPrintOptions->m_oGridLines.IsInit() && ws->m_oPrintOptions->m_oGridLines->ToBool()) globals->m_clcPrintGrid = ClcXls::raw(0x2B, on);
++			}
++		}
++		// clocell: links with their whole address (only the file name was kept)
++		static void clcHyperlinks(CWorksheet* ws, XLS::WorksheetSubstream* out)
++		{
++			using namespace ClcXls;
++			static const unsigned char clsid[16] = { 0xD0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B };
++			static const unsigned char url[16] = { 0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B };
++			static const unsigned char file[16] = { 0x03, 0x03, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };
++			for (auto h : ws->m_oHyperlinks->m_arrItems)
++			{
++				if (!h || !h->m_oRef.IsInit()) continue;
++				XLS::CellRangeRef ref; ref.fromString(h->m_oRef.get());
++				if (ref.rowFirst < 0 || ref.columnFirst < 0 || ref.rowLast > 65535 || ref.columnLast > 255) continue;
++				std::wstring link, place;
++				if (h->m_oRid.IsInit() && !h->m_oRid->GetValue().empty())
++				{
++					link = externalTarget(ws->m_oReadPath.GetPath(), h->m_oRid->GetValue()); // as written, CPath would turn the slashes round
++				}
++				if (link.empty() && h->m_oLink.IsInit()) link = h->m_oLink.get();
++				if (h->m_oLocation.IsInit()) place = h->m_oLocation.get();
++				if (link.empty() && place.empty()) continue;
++				size_t hash = link.find(L'#');
++				if (place.empty() && hash != std::wstring::npos && hash > 0) { place = link.substr(hash + 1); link = link.substr(0, hash); }
++
++				size_t colon = link.find(L':');
++				const bool isUrl = colon != std::wstring::npos && colon > 1 && link.compare(0, 5, L"file:") != 0;
++				if (link.compare(0, 8, L"file:///") == 0) link = link.substr(8);
++				const bool absolute = isUrl || (link.size() > 1 && link[1] == L':') || link.compare(0, 2, L"\\\\") == 0;
++				std::wstring shown = h->m_oDisplay.IsInit() ? h->m_oDisplay.get() : L"";
++
++				Bytes b;
++				p2(b, ref.rowFirst); p2(b, ref.rowLast); p2(b, ref.columnFirst); p2(b, ref.columnLast);
++				b.insert(b.end(), clsid, clsid + 16); p4(b, 2);
++				p4(b, (link.empty() ? 0 : absolute ? 3 : 1) | (place.empty() ? 0 : 8) | (shown.empty() ? 0 : 0x14));
++				auto text = [&](const std::wstring& s) { Bytes u; utf16(u, s); p2(u, 0); p4(b, (unsigned int)u.size() / 2); add(b, u); };
++				if (!shown.empty()) text(shown);
++				if (!link.empty() && isUrl)
++				{
++					Bytes u; utf16(u, link); p2(u, 0);
++					b.insert(b.end(), url, url + 16); p4(b, (unsigned int)u.size()); add(b, u);
++				}
++				else if (!link.empty())
++				{
++					int up = 0;
++					for (size_t i = 0; i < link.size(); ++i) if (link[i] == L'/') link[i] = L'\\';
++					while (link.compare(0, 3, L"..\\") == 0) { ++up; link = link.substr(3); }
++					b.insert(b.end(), file, file + 16); p2(b, up); p4(b, (unsigned int)link.size() + 1);
++					for (size_t i = 0; i < link.size(); ++i) b.push_back(link[i] < 128 ? (unsigned char)link[i] : '?');
++					b.push_back(0); p2(b, 0xFFFF); p2(b, 0xDEAD); for (int i = 0; i < 5; ++i) p4(b, 0);
++					Bytes u; utf16(u, link);
++					p4(b, (unsigned int)u.size() + 6); p4(b, (unsigned int)u.size()); p2(b, 3); add(b, u);
++				}
++				if (!place.empty()) text(place);
++				if (b.size() < 8224) out->m_arHLINK.push_back(raw(0x1B8, b));
++			}
++		}
++		static void clcReadDrawing(CWorksheet* ws, XLS::WorksheetSubstream* out, const std::wstring& path)
++		{
++			auto objects = static_cast<XLS::OBJECTS*>(out->m_OBJECTS.get());
++			if (!objects) return;
++			boost::shared_ptr<ClcXls::Sheet> sheet(new ClcXls::Sheet);
++			ClcXls::Geom& g = sheet->geom;
++
++			std::map<int, double> widths;
++			if (ws->m_oCols.IsInit())
++				for (auto c : ws->m_oCols->m_arrItems)
++					if (c && c->m_oMin.IsInit() && c->m_oMax.IsInit() && c->m_oWidth.IsInit() && c->m_oWidth->GetValue() > 0)
++						for (int k = (int)c->m_oMin->GetValue() - 1; k < (int)c->m_oMax->GetValue() && k < 256; ++k) widths[k] = c->m_oWidth->GetValue();
++			const double dw = ClcXls::digitWidth(widths, path);
++			double def = std::ceil((8 * dw + 5) / 8.) * 8; // eight digits and padding, in steps of 8 px
++			if (ws->m_oSheetFormatPr.IsInit() && ws->m_oSheetFormatPr->m_oDefaultColWidth.IsInit() && *ws->m_oSheetFormatPr->m_oDefaultColWidth > 0)
++				def = std::floor(*ws->m_oSheetFormatPr->m_oDefaultColWidth * dw + 0.02);
++			g.col.assign(256, def * 9525);
++			if (ws->m_oCols.IsInit())
++				for (auto c : ws->m_oCols->m_arrItems)
++				{
++					if (!c || !c->m_oMin.IsInit() || !c->m_oMax.IsInit()) continue;
++					double w = c->m_oWidth.IsInit() ? std::floor(c->m_oWidth->GetValue() * dw + 0.02) * 9525 : def * 9525;
++					if (c->m_oHidden.IsInit() && c->m_oHidden->ToBool()) w = 0;
++					for (int k = (int)c->m_oMin->GetValue() - 1; k < (int)c->m_oMax->GetValue() && k < 256; ++k)
++						if (k >= 0) g.col[k] = w;
++				}
++			auto px = [](double pt) { return std::floor(pt * 96 / 72 + 0.5) * 9525; };
++			if (ws->m_oSheetFormatPr.IsInit() && ws->m_oSheetFormatPr->m_oDefaultRowHeight.IsInit()) g.defRow = px(*ws->m_oSheetFormatPr->m_oDefaultRowHeight);
++			if (ws->m_oSheetData.IsInit())
++				for (auto r : ws->m_oSheetData->m_arrItems)
++				{
++					if (!r || !r->m_oR.IsInit()) continue;
++					if (r->m_oHidden.IsInit() && r->m_oHidden->ToBool()) g.row[r->m_oR->GetValue() - 1] = 0;
++					else if (r->m_oHt.IsInit()) g.row[r->m_oR->GetValue() - 1] = px(r->m_oHt->GetValue());
++				}
++			// comments come first in m_arrObject, two entries each; what follows are charts
++			std::vector<XLS::BaseObjectPtr> charts;
++			for (size_t i = out->m_arNote.size() * 2; i < objects->m_arrObject.size(); ++i)
++				if (!objects->m_arrObject[i].second.empty()) charts.push_back(objects->m_arrObject[i].second[0]);
++			ClcXls::Reader reader(*sheet, charts);
++			reader.read(path);
++			objects->m_clcSheet = sheet;
++		}
+ 		XLS::BaseObjectPtr CWorksheet::toXLS(XLS::BaseObjectPtr globalsPtr)
+ 		{
+ 			auto worksheetPtr = new XLS::WorksheetSubstream(0);
+@@ -397,6 +579,7 @@ namespace OOX
+ 				worksheetPtr->m_Dimensions = m_oDimension->toXLS();
+ 			if(m_oCols.IsInit())
+ 				worksheetPtr->m_COLUMNS = m_oCols->toXLS();
++			clcSheetSettings(this, worksheetPtr);
+ 			if (m_oMergeCells.IsInit())
+ 				worksheetPtr->m_arMergeCells = m_oMergeCells->toXLS();
+ 			if(m_oSheetViews.IsInit())
+@@ -431,7 +614,7 @@ namespace OOX
+ 					}
+ 			}
+ 			if(m_oHyperlinks.IsInit())
+-				worksheetPtr->m_arHLINK = m_oHyperlinks->toXLS();
++				clcHyperlinks(this, worksheetPtr);
+ 			if(m_oDataValidations.IsInit())
+ 				worksheetPtr->m_DVAL = m_oDataValidations->toXLS();
+ 			if(m_oSheetData.IsInit())
+@@ -467,6 +650,7 @@ namespace OOX
+ 				auto castedDrawing = Get<OOX::File>(drawingId);
+ 				auto drawingPtr = static_cast<OOX::Spreadsheet::CDrawing*>(castedDrawing.GetPointer());
+ 				drawingPtr->toXls(globalsPtr, sheetPtr);
++				clcReadDrawing(this, worksheetPtr, drawingPtr->GetReadPath().GetPath());
+ 			}
+ 
+ 			if(m_oTableParts.IsInit())
+diff --git a/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp b/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp
+index 46ce092e..3a80131a 100644
+--- a/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp
++++ b/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp
+@@ -80,6 +80,7 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PAGESETUP.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/DCON.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Window2.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Scl.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Dimensions.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Protect.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/ObjProtect.h"
+@@ -540,28 +541,28 @@ namespace OOX
+ 			if(m_oLeft.IsInit())
+ 			{
+ 				auto marginPtr = new XLS::LeftMargin;
+-				marginPtr->num.data.value = m_oLeft->GetValue() / 100;
++				marginPtr->num.data.value = m_oLeft->GetValue() / 72. /* clocell: points -> inches */;
+ 				CastedSetup->m_LeftMargin = XLS::BaseObjectPtr(marginPtr);
+ 			}
+ 
+ 			if(m_oRight.IsInit())
+ 			{
+ 				auto marginPtr = new XLS::RightMargin;
+-				marginPtr->num.data.value = m_oRight->GetValue() / 100;
++				marginPtr->num.data.value = m_oRight->GetValue() / 72. /* clocell: points -> inches */;
+ 				CastedSetup->m_RightMargin = XLS::BaseObjectPtr(marginPtr);
+ 			}
+ 
+ 			if(m_oTop.IsInit())
+ 			{
+ 				auto marginPtr = new XLS::TopMargin;
+-				marginPtr->num.data.value = m_oTop->GetValue() / 100;
++				marginPtr->num.data.value = m_oTop->GetValue() / 72. /* clocell: points -> inches */;
+ 				CastedSetup->m_TopMargin = XLS::BaseObjectPtr(marginPtr);
+ 			}
+ 
+ 			if(m_oBottom.IsInit())
+ 			{
+ 				auto marginPtr = new XLS::BottomMargin;
+-				marginPtr->num.data.value = m_oBottom->GetValue() / 100;
++				marginPtr->num.data.value = m_oBottom->GetValue() / 72. /* clocell: points -> inches */;
+ 				CastedSetup->m_BottomtMargin = XLS::BaseObjectPtr(marginPtr);
+ 			}
+ 			if(m_oHeader.IsInit() || m_oFooter.IsInit())
+@@ -575,9 +576,9 @@ namespace OOX
+ 				else
+ 					setupPtr = static_cast<XLS::Setup*>(CastedSetup->m_Setup.get());
+ 				if(m_oHeader.IsInit())
+-					setupPtr->numHdr.data.value = m_oHeader->GetValue() / 100;
++					setupPtr->numHdr.data.value = m_oHeader->GetValue() / 72. /* clocell: points -> inches */;
+ 				if(m_oFooter.IsInit())
+-					setupPtr->numFtr.data.value = m_oFooter->GetValue() / 100;
++					setupPtr->numFtr.data.value = m_oFooter->GetValue() / 72. /* clocell: points -> inches */;
+ 			}
+ 		}
+ 		XLS::BaseObjectPtr CPageMargins::toBin()
+@@ -745,6 +746,8 @@ namespace OOX
+ 			auto unionPtr = new XLS::PAGESETUP;
+ 			auto setup = new XLS::Setup;
+ 			unionPtr->m_Setup = XLS::BaseObjectPtr(setup);
++			setup->fNoPls = false; // clocell: otherwise Excel ignores paper, scale and orientation
++			setup->fUsePage = false;
+ 			if(m_oPaperSize.IsInit())
+ 				setup->iPaperSize = m_oPaperSize->GetValue();
+ 			if(m_oScale.IsInit())
+@@ -760,8 +763,6 @@ namespace OOX
+ 				setup->fLeftToRight = m_oPageOrder->GetValue();
+ 			if(m_oOrientation.IsInit())
+ 				setup->fPortrait = m_oOrientation->GetValue();
+-			if(m_oUsePrinterDefaults.IsInit())
+-				setup->fNoPls = m_oUsePrinterDefaults->GetValue();
+ 			if(m_oBlackAndWhite.IsInit())
+ 				setup->fNoColor  = m_oBlackAndWhite->m_eValue;
+ 			if(m_oDraft.IsInit())
+@@ -2042,6 +2043,24 @@ namespace OOX
+ 				window->wScaleNormal = m_oZoomScaleNormal->GetValue();
+ 			if(m_oColorId.IsInit())
+ 				window->icvHdr = m_oColorId->m_eValue;
++			// clocell: page break preview, right to left, outline signs and the zoom itself (BIFF8 keeps it in Scl)
++			if(m_oView.IsInit() && m_oView->GetValue() == SimpleTypes::Spreadsheet::ESheetViewType::sheetviewPageBreakPreview)
++				window->fSLV = true;
++			if(m_oRightToLeft.IsInit())
++				window->fRightToLeft = m_oRightToLeft->GetValue();
++			if(m_oShowOutlineSymbols.IsInit())
++				window->fDspGuts = m_oShowOutlineSymbols->GetValue();
++			if(m_oZoomScaleSheetLayoutView.IsInit())
++				window->wScaleSLV = m_oZoomScaleSheetLayoutView->GetValue();
++			else if(window->fSLV && m_oZoomScale.IsInit())
++				window->wScaleSLV = m_oZoomScale->GetValue();
++			if(m_oZoomScale.IsInit() && m_oZoomScale->GetValue() != 100 && m_oZoomScale->GetValue() >= 10 && m_oZoomScale->GetValue() <= 400)
++			{
++				auto scl = new XLS::Scl;
++				scl->nscl = m_oZoomScale->GetValue(); scl->dscl = 100;
++				windowUnion->m_Scl = XLS::BaseObjectPtr(scl);
++				if(!window->fSLV && !m_oZoomScaleNormal.IsInit()) window->wScaleNormal = m_oZoomScale->GetValue();
++			}
+ 			if(m_oPane.IsInit())
+ 			{
+ 				if(m_oPane->m_oState.IsInit())
+diff --git a/OOXML/XlsxFormat/Xlsx.cpp b/OOXML/XlsxFormat/Xlsx.cpp
+index b93cc50a..dd6d8d6f 100644
+--- a/OOXML/XlsxFormat/Xlsx.cpp
++++ b/OOXML/XlsxFormat/Xlsx.cpp
+@@ -68,6 +68,21 @@
+ #include "../../MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h"
+ #include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/PIVOTCACHE.h"
+ 
++#include "../../MsBinaryFile/XlsFile/Format/Logic/WorksheetSubstream.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJ.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Font.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Note.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Obj.h"
++#include "../../DesktopEditor/raster/BgraFrame.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/TEXTOBJECT.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/WINDOW.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/TxO.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Window1.h"
++#include "../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Window2.h"
++#include "Drawing/ClcXls.h"
++
+ #include <iomanip>
+ 
+ OOX::Spreadsheet::CXlsx::CXlsx() : OOX::IFileContainer(dynamic_cast<OOX::Document*>(this))
+@@ -202,8 +217,160 @@ bool OOX::Spreadsheet::CXlsx::Write(const CPath& oDirPath, OOX::CContentTypes &o
+     oContentTypes.Write(oDirPath);
+     return true;
+ }
++// ---- clocell: numbers the shapes of all sheets and turns them into records (ClcXls.h)
++static bool clcToPng(const std::wstring& from, const std::wstring& to)
++{
++	CBgraFrame frame;
++	return frame.OpenFile(from) && frame.SaveFile(to, 4);
++}
++static void clcFinishDrawings(XLS::WorkbookStreamObject* book, XLS::GlobalsSubstream* globals, std::vector<OOX::Spreadsheet::CWorksheet*>& sheets)
++{
++	ClcXls::Blips blips;
++	ClcXls::Blips::convert() = clcToPng;
++	auto formatting = static_cast<XLS::FORMATTING*>(globals->m_Formating.get());
++	std::vector<std::pair<int, int> > clusters;
++	unsigned int shapes = 0; int drawing = 0;
++	std::vector<ClcXls::FontSpec> fonts; std::vector<int> fontIdx;
++	auto fontOf = [&](const ClcXls::FontSpec& f) -> int
++	{
++		if(!formatting) return 0;
++		for(size_t i = 0; i < fonts.size(); ++i) if(fonts[i] == f) return fontIdx[i];
++		auto font = new XLS::Font;
++		font->dyHeight = f.size; font->bls = f.b ? 700 : 400; font->fItalic = f.i; font->uls = f.u ? 1 : 0; font->fStrikeOut = f.s;
++		font->icv = f.autoClr ? 0x7FFF : ClcXls::nearest(ClcXls::palette(), f.rgb);
++		if(!f.name.empty()) font->fontName = f.name;
++		else if(!formatting->m_arFonts.empty()) font->fontName = static_cast<XLS::Font*>(formatting->m_arFonts[0].get())->fontName;
++		font->bCharSet = ClcXls::Reader::hangul(font->fontName) ? 129 : 0;
++		formatting->m_arFonts.push_back(XLS::BaseObjectPtr(font));
++		fonts.push_back(f); fontIdx.push_back((int)formatting->m_arFonts.size() + 4);
++		return fontIdx.back();
++	};
++	for(auto w : book->m_arWorksheetSubstream)
++	{
++		auto ws = dynamic_cast<XLS::WorksheetSubstream*>(w.get());
++		if(!ws || !ws->m_OBJECTS) continue;
++		auto objects = static_cast<XLS::OBJECTS*>(ws->m_OBJECTS.get());
++		if(!objects->m_clcSheet) objects->m_clcSheet = boost::shared_ptr<ClcXls::Sheet>(new ClcXls::Sheet);
++		std::vector<ClcXls::Shape> list = static_cast<ClcXls::Sheet*>(objects->m_clcSheet.get())->shapes;
++		size_t notes = (std::min)(ws->m_arNote.size(), objects->m_arrObject.size() / 2);
++		for(size_t i = 0; i < notes; ++i)
++		{
++			auto note = static_cast<XLS::Note*>(ws->m_arNote[i].get());
++			ClcXls::Shape s; s.kind = ClcXls::Shape::Comment; s.mso = 202;
++			int row = note->note_sh.row, col = note->note_sh.col, top = row > 0 ? row - 1 : 0, left = (std::min)(col + 1, 252);
++			unsigned short a[9] = { 3, (unsigned short)left, 240, (unsigned short)top, 64, (unsigned short)(left + 2), 496, (unsigned short)(top + 4), 128 };
++			for(int k = 0; k < 9; ++k) s.a[k] = a[k];
++			s.prop[0x80] = 0; s.prop[0x8B] = 2; s.prop[0xBF] = 0x00080008; s.prop[0x158] = 0; s.prop[0x181] = 0x08000050; s.prop[0x183] = 0x08000050; s.prop[0x1BF] = 0x00100010; s.prop[0x201] = 0; s.prop[0x23F] = 0x00030003; s.prop[0x3BF] = 0x00020002;
++			if(!objects->m_arrObject[i * 2].second.empty()) s.obj = objects->m_arrObject[i * 2].second[0];
++			if(!objects->m_arrObject[i * 2 + 1].second.empty()) s.text = objects->m_arrObject[i * 2 + 1].second[0];
++			if(s.obj && s.text) list.push_back(s);
++		}
++		if(list.empty()) continue;
++
++		++drawing;
++		const unsigned int count = (unsigned int)list.size() + 1, base = ((unsigned int)clusters.size() + 1) * 1024;
++		for(unsigned int left = count; left > 0;) { unsigned int n = (std::min)(left, 1024u); clusters.push_back(std::make_pair(drawing, (int)n)); left -= n; }
++		shapes += count;
++
++		std::vector<ClcXls::Bytes> sp; unsigned int total = 40 + 8; // the group that holds everything
++		for(size_t i = 0; i < list.size(); ++i)
++		{
++			sp.push_back(ClcXls::spContainer(list[i], base + 1 + (unsigned int)i, list[i].file.empty() ? 0 : blips.get(list[i].file)));
++			total += (unsigned int)sp.back().size() + (list[i].hasText || list[i].kind == ClcXls::Shape::Comment ? 8 : 0);
++		}
++		ClcXls::Bytes head;
++		ClcXls::hdr(head, 0xF, 0xF002, 16 + 8 + total); ClcXls::hdr(head, drawing << 4, 0xF008, 8); ClcXls::p4(head, count); ClcXls::p4(head, base + count - 1);
++		ClcXls::hdr(head, 0xF, 0xF003, total); ClcXls::hdr(head, 0xF, 0xF004, 40);
++		ClcXls::hdr(head, 1, 0xF009, 16); for(int k = 0; k < 4; ++k) ClcXls::p4(head, 0);
++		ClcXls::hdr(head, 2, 0xF00A, 8); ClcXls::p4(head, base); ClcXls::p4(head, 5);
++
++		size_t note = 0;
++		for(size_t i = 0; i < list.size(); ++i)
++		{
++			const ClcXls::Shape& s = list[i]; const int id = (int)i + 1;
++			ClcXls::Bytes d = head; head.clear(); ClcXls::add(d, sp[i]);
++			objects->m_clcItems.push_back(ClcXls::raw(0xEC, d));
++			if(s.kind == ClcXls::Shape::Comment || s.kind == ClcXls::Shape::Chart)
++			{
++				auto un = static_cast<XLS::OBJ*>(s.obj.get());
++				if(un->m_Obj) static_cast<XLS::Obj*>(un->m_Obj.get())->cmo.id = id;
++				objects->m_clcItems.push_back(s.obj);
++			}
++			else
++				objects->m_clcItems.push_back(ClcXls::raw(0x5D, ClcXls::objRecord(s, id)));
++			if(s.kind == ClcXls::Shape::Comment)
++				static_cast<XLS::Note*>(ws->m_arNote[note++].get())->note_sh.idObj = id;
++			if(s.kind != ClcXls::Shape::Comment && !s.hasText) continue;
++
++			ClcXls::Bytes box; ClcXls::hdr(box, 0, 0xF00D, 0);
++			objects->m_clcItems.push_back(ClcXls::raw(0xEC, box));
++			ClcXls::Shape c;
++			if(s.kind == ClcXls::Shape::Comment)
++			{
++				auto un = static_cast<XLS::TEXTOBJECT*>(s.text.get());
++				ClcXls::Run r; r.font.size = 180;
++				if(un->m_TxO) r.text = static_cast<XLS::TxO*>(un->m_TxO.get())->rawText.value();
++				for(size_t k = 0; k < r.text.size(); ++k) if(r.text[k] == L'\r') r.text.erase(k--, 1);
++				if(r.text.empty()) r.text = L" ";
++				c.runs.push_back(r);
++			}
++			const ClcXls::Shape& t0 = s.kind == ClcXls::Shape::Comment ? c : s;
++
++			std::wstring all; ClcXls::Bytes runs; unsigned int pos = 0;
++			for(auto& r : t0.runs)
++			{
++				ClcXls::p2(runs, pos); ClcXls::p2(runs, fontOf(r.font)); ClcXls::p4(runs, 0);
++				ClcXls::Bytes u; ClcXls::utf16(u, r.text); pos += (unsigned int)u.size() / 2; all += r.text;
++			}
++			ClcXls::p2(runs, pos); ClcXls::p2(runs, 0); ClcXls::p4(runs, 0);
++			ClcXls::Bytes t; ClcXls::p2(t, (t0.h << 1) | (t0.v << 4) | 0x200); ClcXls::p2(t, t0.rot); ClcXls::p4(t, 0); ClcXls::p2(t, 0); ClcXls::p2(t, pos); ClcXls::p2(t, (unsigned int)runs.size()); ClcXls::p4(t, 0);
++			objects->m_clcItems.push_back(ClcXls::raw(0x1B6, t));
++			ClcXls::Bytes u; ClcXls::utf16(u, all);
++			for(size_t p = 0; p < u.size(); p += 8000)
++			{
++				ClcXls::Bytes part(1, 1); part.insert(part.end(), u.begin() + p, u.begin() + (std::min)(p + 8000, u.size()));
++				objects->m_clcItems.push_back(ClcXls::raw(0x3C, part));
++			}
++			objects->m_clcItems.push_back(ClcXls::raw(0x3C, runs));
++		}
++	}
++	// the selected sheet, and the colour of the sheet tabs
++	{
++		int cur = 0, chosen = 0, n = 0;
++		if(!globals->m_arWindow1.empty()) cur = static_cast<XLS::Window1*>(globals->m_arWindow1[0].get())->itabCur;
++		XLS::Window2* active = NULL;
++		for(auto w : book->m_arWorksheetSubstream)
++		{
++			auto ws = dynamic_cast<XLS::WorksheetSubstream*>(w.get());
++			if(ws && ws->m_arWINDOW.empty()) ws->m_arWINDOW.push_back(XLS::BaseObjectPtr(new XLS::WINDOW));
++			auto win = ws ? static_cast<XLS::WINDOW*>(ws->m_arWINDOW[0].get()) : NULL;
++			if(win && !win->m_Window2) win->m_Window2 = XLS::BaseObjectPtr(new XLS::Window2);
++			auto w2 = win ? static_cast<XLS::Window2*>(win->m_Window2.get()) : NULL;
++			if(w2 && w2->fSelected) ++chosen;
++			if(w2 && n == cur) active = w2;
++			if(ws && n < (int)sheets.size() && sheets[n] && sheets[n]->m_oSheetPr.IsInit() && sheets[n]->m_oSheetPr->m_oTabColor.IsInit())
++			{
++				unsigned int rgb = 0; bool has = true; auto c = &sheets[n]->m_oSheetPr->m_oTabColor;
++				if((*c)->m_oRgb.IsInit()) rgb = ((*c)->m_oRgb->Get_R() << 16) | ((*c)->m_oRgb->Get_G() << 8) | (*c)->m_oRgb->Get_B();
++				else if((*c)->m_oThemeColor.IsInit()) rgb = ClcXls::tint(ClcXls::theme().byIndex((int)(*c)->m_oThemeColor->m_eValue), (*c)->m_oTint.IsInit() ? (*c)->m_oTint->GetValue() : 0);
++				else if((*c)->m_oIndexed.IsInit() && (*c)->m_oIndexed->GetValue() < 64) rgb = ClcXls::palette()[(*c)->m_oIndexed->GetValue()];
++				else has = false;
++				if(has)
++				{
++					ClcXls::Bytes b; ClcXls::p2(b, 0x862); ClcXls::p2(b, 0); ClcXls::p4(b, 0); ClcXls::p4(b, 0); ClcXls::p4(b, 0x14); ClcXls::p4(b, ClcXls::nearest(ClcXls::palette(), rgb));
++					ws->m_SheetExt = ClcXls::raw(0x862, b);
++				}
++			}
++			++n;
++		}
++		if(!chosen && active) { active->fSelected = active->fPaged = true; chosen = 1; }
++		if(!globals->m_arWindow1.empty()) static_cast<XLS::Window1*>(globals->m_arWindow1[0].get())->ctabSel = chosen ? chosen : 1;
++	}
++	if(drawing) globals->m_clcDrawingGroup = ClcXls::raw(0xEB, blips.group(clusters, shapes, drawing));
++}
+ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+ {
++	struct ClcMode { ClcMode() { XLS::StringPtgParser::clcXls() = true; } ~ClcMode() { XLS::StringPtgParser::clcXls() = false; } } clcMode;
+ 	PrepareToWrite();
+ 	if(NULL == m_pWorkbook ||  m_arWorksheets.empty ())
+ 		return false;
+@@ -236,12 +403,26 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+ 	CastedGlobalsStram->global_info_ = writer.globalInfoPtr;
+ 
+ 	auto themesPtr = m_pWorkbook->Find(OOX::FileTypes::Theme);
++	ClcXls::loadTheme(L"");
++	for(int i = 0; i < 64; ++i)
++	{
++		unsigned char r = 0, g = 0, b = 0, a = 0;
++		CIndexedColors::GetDefaultRGBAByIndex(i, r, g, b, a);
++		ClcXls::palette()[i] = (r << 16) | (g << 8) | b;
++	}
+ 	if(!(themesPtr->type() == OOX::FileTypes::Unknown))
+ 	{	auto counter = 0;
++		ClcXls::loadTheme(NSFile::GetDirectoryName(m_pWorkbook->m_oReadPath.GetPath()) + L"/theme/theme1.xml");
+ 		auto theme = static_cast<PPTX::Theme*>(themesPtr.GetPointer());
+ 		CastedGlobalsStram->m_THEME = theme->toXLS(oFilePath);
+ 	}
+ 
++	if(m_pStyles != nullptr && m_pStyles->m_oFonts.IsInit() && !m_pStyles->m_oFonts->m_arrItems.empty())
++	{
++		auto f = m_pStyles->m_oFonts->m_arrItems.front();
++		if(f && f->m_oRFont.IsInit() && f->m_oSz.IsInit() && f->m_oSz->m_oVal.IsInit())
++			ClcXls::guessDigit(f->m_oRFont->m_sVal.get_value_or(L""), f->m_oSz->m_oVal->GetValue());
++	}
+ 	for(auto i : m_arWorksheets)
+ 		workbookStream->m_arWorksheetSubstream.push_back(i->toXLS(workbookStream->m_GlobalsSubstream));
+ 	CastedGlobalsStram->m_arSUPBOOK.push_back(m_pWorkbook->WriteXtiRefsXLS());
+@@ -258,6 +439,7 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+ 
+ 	if(m_pStyles != nullptr)
+ 		m_pStyles->toXLS(workbookStream->m_GlobalsSubstream);
++	clcFinishDrawings(workbookStream, CastedGlobalsStram, m_arWorksheets);
+ 
+ 	writer.Open(oFilePath.GetPath());
+ 	writer.WriteWorkbook(workbookPtr);
