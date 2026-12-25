@@ -104,6 +104,32 @@ index 095da4cd..5c924f8c 100644
              mbat_blocks.push_back(newmetaIdx);
              if (header->num_mbat == 0)
                  header->mbat_start = newmetaIdx;
+diff --git a/MsBinaryFile/XlsFile/Format/Auxiliary/HelpFunc.cpp b/MsBinaryFile/XlsFile/Format/Auxiliary/HelpFunc.cpp
+index 32713d34..04c92c7d 100644
+--- a/MsBinaryFile/XlsFile/Format/Auxiliary/HelpFunc.cpp
++++ b/MsBinaryFile/XlsFile/Format/Auxiliary/HelpFunc.cpp
+@@ -33,6 +33,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ #include "HelpFunc.h"
++#include <cwchar>
+ 
+ #include "../../../../UnicodeConverter/UnicodeConverter.h"
+ 
+@@ -257,6 +258,13 @@ const std::wstring int2wstr(const int val, const int radix)
+ 
+ const std::wstring double2str(const double val)
+ {
++	// clocell: the shortest text that gives the same number (1.1, not 1.1000000000000001)
++	for (int digits = 15; digits < 17; ++digits)
++	{
++		wchar_t text[64] = { 0 };
++		swprintf(text, 63, L"%.*g", digits, val);
++		if (std::wcstod(text, NULL) == val) return text;
++	}
+ 	return boost::lexical_cast<std::wstring>(val);// std::to_wstring(val); - rounding (
+ }
+ 
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp
 index a70056ae..72ec4af3 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp
@@ -204,6 +230,20 @@ index 36dee7d8..0bcc9ef6 100644
  		if (ixfe_val != 0xffff)
  			ixfe_val_2b = ixfe_val;
  
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/SST.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/SST.cpp
+index 28a49656..6f534bbe 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/SST.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/SST.cpp
+@@ -95,6 +95,9 @@ void SST::writeFields(CFRecord& record)
+     while(!rgb.empty())
+     {
+         auto oldPose = record.getRdPtr();
++		// clocell: long texts are written in pieces later on
++		if (auto rich = dynamic_cast<XLUnicodeRichExtendedString*>(rgb.at(0).get()))
++			if (rich->str_.size() > 3900) break;
+ 		rgb.at(0)->save(record);
+ 		if(record.getRdPtr() >= MaxRecordSize)
+         {
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp
 index ab3d39ba..246c23c5 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/XF.cpp
@@ -261,6 +301,30 @@ index 9b946c45..d7eee20d 100644
      record << rw << col << ixfe;
  }
  
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ExtRst.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ExtRst.cpp
+index 8f34aa8e..3271265b 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ExtRst.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ExtRst.cpp
+@@ -85,16 +85,16 @@ void ExtRst::save(CFRecord& record)
+     record << reserve1;
+     auto cbPose = record.getRdPtr();
+     record.reserveNunBytes(2);
++    auto rphssubStart = record.getRdPtr(); // clocell: the size counts everything after itself
+     record << phs;
+-    auto rphssubStart = record.getRdPtr();
+ 	rphssub.crun = rgphruns.size();
+     record << rphssub;
++    for(auto i : rgphruns)
++        record << i;
+     cb = record.getRdPtr() - rphssubStart;
+     record.RollRdPtrBack(record.getRdPtr() - cbPose);
+     record << cb;
+     record.skipNunBytes((rphssubStart - record.getRdPtr()) + cb);
+-    for(auto i : rgphruns)
+-        record << i;
+ }
+ 
+ const size_t ExtRst::getSize() const
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp
 index 4efb629a..1552c035 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/ODRAW/OfficeArtClientAnchorSheet.cpp
@@ -287,6 +351,19 @@ index 4efb629a..1552c035 100644
  	width = (int)(((256. * width + ((int)(128. / Digit_Width ))) / 256. ) * Digit_Width ); //in pixels
  	
  	_dxR = dxR / 1024. * width * 9525.; 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Phs.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Phs.h
+index baed10f7..1a8c7900 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Phs.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Phs.h
+@@ -61,7 +61,7 @@ public:
+ 		unsigned short alcH : 2;
+ 		unsigned short set_one : 2;
+ 		unsigned short unused : 10;
+-	} data;
++	} data = { 3, 1, 3, 0 }; // clocell: what Excel writes for "no conversion", was left as garbage
+ };
+ #pragma pack()
+ 
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp
 index f37cd605..5c7fc512 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp
@@ -320,6 +397,19 @@ index 6a18d2f0..717411df 100644
  	RgceAreaRel area;
      XLSB::RgceAreaRel areaXlsb; // in biff12
  };
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h
+index 0e40af56..0a15acc7 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h
+@@ -59,6 +59,8 @@ public:
+ 
+ 	static const unsigned short fixed_id = 0x1C;
+ 
++	bool clcIsName() const { return err.err == 0x1D; } // clocell
++
+ private:
+ 	BErr err;
+ };
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
 index 7196a57c..ffbb0f78 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
@@ -337,7 +427,7 @@ index 7196a57c..ffbb0f78 100644
  }
  
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp
-index 55d3eb2f..b8ce3962 100644
+index 55d3eb2f..20e0371c 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp
 +++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.cpp
 @@ -70,6 +70,12 @@ namespace XLS
@@ -375,11 +465,56 @@ index 55d3eb2f..b8ce3962 100644
                      SyntaxPtg::extract_CustomFunction(operand_str, number);
                      func = PtgFuncVar::create(L"USER_DEFINED_FUNCTION", OperandPtg::ptg_REFERENCE);
                      if(!func)
+@@ -450,7 +462,7 @@ const bool StringPtgParser::parseToPtgs(const std::wstring& assembled_formula, R
+             return false;
+         }
+     }
+-    parsePtgTypes(rgce);
++    parsePtgTypes(rgce, L"CFParsedFormulaNoCCE" == tag_name);
+     return true;
+ }
+ 
+@@ -467,9 +479,10 @@ void SetPtgType(PtgPtr ptg, const char type)
+     }
+ }
+ 
+-const void StringPtgParser::parsePtgTypes(Rgce& rgce)
++const void StringPtgParser::parsePtgTypes(Rgce& rgce, bool rule)
+ {
+     PtgVector functionStack;
++    PtgVector single; // clocell: calls that give one value; asked for an array, Excel's rules (conditional formats) never come true
+     for(auto i:rgce.sequence)
+     {
+         if(!i->ptg_id.is_initialized())
+@@ -500,6 +513,13 @@ const void StringPtgParser::parsePtgTypes(Rgce& rgce)
+                 auto funcPtr = dynamic_cast<PtgFuncVar*>(i.get());
+                 auto paramsNum = funcPtr->getParamsNum();
+                 auto FuncIndex = funcPtr->getFuncIndex();
++                if(FuncIndex == 0x08 || FuncIndex == 0x09) // ROW, COLUMN
++                {
++                    int arg = (paramsNum && !functionStack.empty() && functionStack.back()->ptg_id.is_initialized()) ? (functionStack.back()->ptg_id.get() & 0x1F) : 0;
++                    if(!paramsNum || arg == 0x04 || arg == 0x0C) single.push_back(i);
++                }
++                else if(rule && (FuncIndex == 0x1D || FuncIndex == 0x4E || FuncIndex == 0x94)) // INDEX, OFFSET, INDIRECT
++                    single.push_back(i);
+                 std::vector<bool> refArgs;
+                 if(FuncIndex != 0x00FF)
+                     refArgs = PosValArgs(FuncIndex);
+@@ -559,6 +579,9 @@ const void StringPtgParser::parsePtgTypes(Rgce& rgce)
+         }
+ 
+     }
++    for(auto i : single)
++        if(((i->ptg_id.get() >> 5) & 3) == 3)
++            SetPtgType(i, 2);
+ }
+ 
+ std::vector<bool> StringPtgParser::PosValArgs(const unsigned int &index) const
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h
-index d8d10157..b8666f16 100644
+index d8d10157..c7d50bed 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h
 +++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/StringPtgParser.h
-@@ -45,6 +45,7 @@ class RgbExtra;
+@@ -45,10 +45,11 @@ class RgbExtra;
  class StringPtgParser
  {
  public:
@@ -387,6 +522,34 @@ index d8d10157..b8666f16 100644
      const bool parseToPtgs(const std::wstring& assembled_formula, Rgce& rgce, RgbExtra& rgb, const std::wstring & tag_name);
  
  private:
+-    const void parsePtgTypes(Rgce& rgce);
++    const void parsePtgTypes(Rgce& rgce, bool rule = false);
+     std::vector<bool> PosValArgs(const unsigned int &index)const;
+ 	PtgStack ptg_stack;
+ 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/XLUnicodeRichExtendedString.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/XLUnicodeRichExtendedString.cpp
+index 9ad4dfb9..d3ba7eca 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/XLUnicodeRichExtendedString.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/XLUnicodeRichExtendedString.cpp
+@@ -265,6 +265,9 @@ void XLUnicodeRichExtendedString::save(CFRecord& record)
+ {
+     if(!rgRun.empty())
+         fRichSt = true;
++    // clocell: Korean and Japanese files have phonetic settings on every string; without phonetic text they are not written
++    if(fExtSt && extRst.rgphruns.empty() && extRst.rphssub.st.value().empty())
++        fExtSt = false;
+     unsigned short cch = str_.size();
+     unsigned char flags = 0;
+     SETBIT(flags, 0, fHighByte)
+@@ -294,7 +297,7 @@ void XLUnicodeRichExtendedString::save(CFRecord& record)
+         record << extRst;
+         auto rstend = record.getRdPtr();
+         record.RollRdPtrBack(rstend - cbExtPos);
+-        int cbExtRst  = rstBegin -  rstend;
++        int cbExtRst  = rstend - rstBegin; // clocell: was negative, Excel took the file for damaged
+         record << cbExtRst;
+         record.skipNunBytes(rstend  - record.getRdPtr());
+     }
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp
 index 6ff917ee..0c54b6a3 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp
@@ -690,6 +853,64 @@ index c4096111..be53f855 100644
  		CP_XML_NODE(L"pageMargins")
  		{
  			if (setup)
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/SHAREDSTRINGS.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/SHAREDSTRINGS.cpp
+index d6283448..23475840 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/SHAREDSTRINGS.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/SHAREDSTRINGS.cpp
+@@ -36,6 +36,9 @@
+ #include "SHAREDSTRINGS.h"
+ #include "..//Biff_records/SST.h"
+ #include "../Biff_records/Continue.h"
++#include "../Biff_structures/XLUnicodeRichExtendedString.h"
++
++#include <vector>
+ 
+ namespace XLS
+ {
+@@ -89,16 +92,38 @@ const bool SHAREDSTRINGS::saveContent(BinProcessor& proc)
+             while(!castedSst->rgb.empty())
+             {
+                 auto oldPose = tempRecord->getRdPtr();
+-				castedSst->rgb.at(0)->save(*tempRecord);
+-				if(tempRecord->getRdPtr() >= MaxRecordSize && oldPose)
++				// clocell: a record buffer ends at 16 KB, so long texts are put together here (they lost their end)
++				std::vector<char> longText;
++				if (auto rich = dynamic_cast<XLUnicodeRichExtendedString*>(castedSst->rgb.at(0).get()))
++					if (rich->str_.size() > 3900)
++					{
++						if (oldPose) break;
++						auto put = [&](unsigned int v) { longText.push_back((char)(v & 255)); longText.push_back((char)((v >> 8) & 255)); };
++						std::vector<unsigned int> units;
++						for (wchar_t w : rich->str_)
++						{
++							unsigned int c = (unsigned int)w;
++							if (sizeof(wchar_t) > 2 && c > 0xFFFF) { c -= 0x10000; units.push_back(0xD800 + (c >> 10)); units.push_back(0xDC00 + (c & 0x3FF)); }
++							else units.push_back(c & 0xFFFF);
++						}
++						if (units.size() > 32767) units.resize(32767);
++						put((unsigned int)units.size());
++						longText.push_back(rich->rgRun.empty() ? 1 : 9);
++						if (!rich->rgRun.empty()) put((unsigned int)rich->rgRun.size());
++						for (unsigned int u : units) put(u);
++						for (auto& run : rich->rgRun) { put(run.ich); put(run.ifnt); }
++					}
++				if (longText.empty())
++					castedSst->rgb.at(0)->save(*tempRecord);
++				if(longText.empty() && tempRecord->getRdPtr() >= MaxRecordSize && oldPose)
+                 {
+                     tempRecord->RollRdPtrBack(tempRecord->getRdPtr() - oldPose);
+                     break;
+                 }
+-				else if(tempRecord->getRdPtr() >= MaxRecordSize && oldPose == 0)
++				else if(!longText.empty() || (tempRecord->getRdPtr() >= MaxRecordSize && oldPose == 0))
+ 				{
+-					auto totalSize = tempRecord->getRdPtr();
+-					const char* rawData = tempRecord->getCurStaticData<char>() - totalSize;
++					size_t totalSize = longText.empty() ? tempRecord->getRdPtr() : longText.size();
++					const char* rawData = longText.empty() ? tempRecord->getCurStaticData<char>() - totalSize : longText.data();
+ 
+ 					// 1. Header parsing
+ 					_UINT16 cch = *reinterpret_cast<const _UINT16*>(rawData);
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp
 index 97e60534..9e80f11b 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/XFS.cpp
@@ -1689,6 +1910,65 @@ index c27722f4..c75abc47 100644
  
  				auto drawing = new XLS::MsoDrawing(false);
  				auto drawingPtr = XLS::MsoDrawingPtr(drawing);
+diff --git a/OOXML/XlsxFormat/SharedStrings/Si.cpp b/OOXML/XlsxFormat/SharedStrings/Si.cpp
+index b6c01736..19c0e88d 100644
+--- a/OOXML/XlsxFormat/SharedStrings/Si.cpp
++++ b/OOXML/XlsxFormat/SharedStrings/Si.cpp
+@@ -220,37 +220,31 @@ namespace OOX
+ 						StringPtr->rgRun.push_back(run);
+ 					continue;
+ 				}
+-				auto phonPtr = static_cast<CPhonetic*>(m_arrItems[i]);
++				// clocell: by type, <rPh> comes before <phoneticPr> in xlsx
++				auto phonPtr = m_arrItems[i]->getType() == OOX::et_x_PhoneticPr ? static_cast<CPhonetic*>(m_arrItems[i]) : NULL;
+ 				if(phonPtr)
+ 				{
+ 					StringPtr->fExtSt  = true;
+-					StringPtr->extRst.rphssub.st = L"";
+ 					if(phonPtr->m_oFontId.IsInit())
+-						StringPtr->extRst.phs.ifnt = phonPtr->m_oFontId->GetValue();
++						StringPtr->extRst.phs.ifnt = phonPtr->m_oFontId->GetValue() > 3 ? phonPtr->m_oFontId->GetValue() + 1 : phonPtr->m_oFontId->GetValue();
+ 					if(phonPtr->m_oAlignment.IsInit())
+ 						StringPtr->extRst.phs.data.alcH = phonPtr->m_oAlignment->GetValue();
+ 					if(phonPtr->m_oType.IsInit())
+ 						StringPtr->extRst.phs.data.phType = phonPtr->m_oType->GetValue();
+-
+-					if(i < m_arrItems.size() - 1)
+-					{
+-						auto ph = static_cast<CRPh*>(m_arrItems[i+1]);
+-						if(ph)
+-						{
+-							XLS::PhRuns runs;
+-							if(ph->m_oEb.IsInit())
+-								runs.ichMom = ph->m_oEb->GetValue();
+-							if(ph->m_oSb.IsInit())
+-								runs.ichFirst = ph->m_oSb->GetValue();
+-							if(!ph->m_arrItems.empty())
+-							{
+-								StringPtr->extRst.rphssub.st.value() +=  ph->m_arrItems.back()->ToString();
+-								runs.ichMom = ph->m_arrItems.back()->ToString().size();
+-							}
+-							StringPtr->extRst.rgphruns.push_back(runs);
+-						}
+-						i++;
+-					}
++				}
++				if(m_arrItems[i]->getType() == OOX::et_x_rPh)
++				{
++					auto ph = static_cast<CRPh*>(m_arrItems[i]);
++					if(ph->m_arrItems.empty()) continue;
++					const std::wstring text = ph->m_arrItems.back()->ToString();
++					std::wstring all = StringPtr->extRst.rphssub.st.value();
++					XLS::PhRuns runs;
++					runs.ichFirst = (unsigned short)all.size();
++					runs.ichMom = ph->m_oSb.IsInit() ? ph->m_oSb->GetValue() : 0;
++					runs.cchMom = ph->m_oEb.IsInit() && ph->m_oEb->GetValue() > (unsigned int)runs.ichMom ? ph->m_oEb->GetValue() - runs.ichMom : 0;
++					StringPtr->extRst.rphssub.st = all + text;
++					StringPtr->extRst.rgphruns.push_back(runs);
++					StringPtr->fExtSt = true;
+ 				}
+ 			}
+ 			auto StructPtr = XLS::BiffStructurePtr(StringPtr);
 diff --git a/OOXML/XlsxFormat/Styles/CellStyles.cpp b/OOXML/XlsxFormat/Styles/CellStyles.cpp
 index 01623113..f9bbc6f8 100644
 --- a/OOXML/XlsxFormat/Styles/CellStyles.cpp
@@ -2075,18 +2355,20 @@ index dd696bf4..2468e4e0 100644
  			EElementType CAutofilter::getType () const
  			{
 diff --git a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
-index f0550a3d..e13e0b0f 100644
+index f0550a3d..f9fb34e6 100644
 --- a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
 +++ b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
-@@ -39,6 +39,7 @@
+@@ -38,7 +38,9 @@
+ 
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgList.h"
 +#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgArea3d.h"
  #include "../../Common/SimpleTypes_Shared.h"
  
  namespace OOX
-@@ -173,8 +174,21 @@ namespace OOX
+@@ -173,8 +175,21 @@ namespace OOX
  				name->Name_bin = m_oName.get();
  			else
  				name->Name_bin = L"";
@@ -2109,10 +2391,20 @@ index f0550a3d..e13e0b0f 100644
  			if(m_oPublishToServer.IsInit())
  				name->fPublished = m_oPublishToServer->GetValue();
  			if(m_oFunctionGroupId.IsInit())
-@@ -200,6 +214,13 @@ namespace OOX
+@@ -200,6 +215,23 @@ namespace OOX
  			if(m_oRef.IsInit())
  				name->rgce.parseStringFormula(m_oRef.get(), L"NameParsedFormula");
  			parseFmlaValueType(name->rgce);
++			// clocell: what cannot be written (links to other files) becomes #REF!, half a formula makes Excel call the file damaged
++			if(m_oRef.IsInit() && m_oRef->find(L"#NAME?") == std::wstring::npos)
++				for(size_t k = 0; k < name->rgce.rgce.sequence.size(); ++k)
++				{
++					auto err = dynamic_cast<XLS::PtgErr*>(name->rgce.rgce.sequence[k].get());
++					if(!err || !err->clcIsName()) continue;
++					name->rgce.rgce.sequence.clear();
++					name->rgce.rgce.sequence.push_back(XLS::PtgPtr(new XLS::PtgErr(L"#REF!")));
++					break;
++				}
 +			if(name->fBuiltin) // clocell: built-in names hold fixed areas only ("$1:$2" came out as relative)
 +				for(auto& p : name->rgce.rgce.sequence)
 +				{
@@ -2222,10 +2514,58 @@ index 6ef3cb50..78e957a7 100644
  
  			return XLS::BaseObjectPtr(ptr);
 diff --git a/OOXML/XlsxFormat/Worksheets/SheetData.cpp b/OOXML/XlsxFormat/Worksheets/SheetData.cpp
-index 9a8142ad..f60b0166 100644
+index 9a8142ad..1a13f288 100644
 --- a/OOXML/XlsxFormat/Worksheets/SheetData.cpp
 +++ b/OOXML/XlsxFormat/Worksheets/SheetData.cpp
-@@ -2878,26 +2878,20 @@ namespace OOX
+@@ -82,6 +82,7 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgArea.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgRef.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgExp.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgExtraCol.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgList.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgArea3d.h"
+@@ -1258,6 +1259,20 @@ namespace OOX
+             }
+ 
+         }
++		// clocell: where each shared formula of the sheet starts (row -1: it could not be written)
++		static std::map<unsigned int, XLS::CellRef>& clcSharedAt() { static std::map<unsigned int, XLS::CellRef> m; return m; }
++		// clocell: the parser gives up on what BIFF8 cannot hold (links to other files ...) with #NAME?; such a cell keeps its value instead
++		static bool clcUnwritable(XLS::ParsedFormula& fmla, const std::wstring& text)
++		{
++			if(fmla.rgce.sequence.empty()) return true;
++			if(text.find(L"#NAME?") != std::wstring::npos) return false;
++			for(auto& i : fmla.rgce.sequence)
++			{
++				auto err = dynamic_cast<XLS::PtgErr*>(i.get());
++				if(err && err->clcIsName()) return true;
++			}
++			return false;
++		}
+ 		void CFormula::toXls(XLS::BaseObjectPtr& obj)
+ 		{
+ 			auto FmlaUnion = static_cast<XLS::FORMULA*>(obj.get());
+@@ -1316,9 +1331,16 @@ namespace OOX
+ 					FmlaUnion->shared_formulas_locations_ref_.push_back(shrFmlaLoc);
+ 					parseFmlaValueType(shrFmla->formula);
+ 				}
+-				if(m_oSi.IsInit() && FmlaUnion->shared_formulas_locations_ref_.size() > m_oSi->GetValue())
++				if(!m_sText.empty() && m_oRef.IsInit() && m_oSi.IsInit())
+ 				{
+-					auto SharedFmlaRef = FmlaUnion->shared_formulas_locations_ref_.at(m_oSi->GetValue()).getTopLeftCell();
++					auto shr = static_cast<XLS::ShrFmla*>(FmlaUnion->m_SharedFormula.get());
++					const bool lost = clcUnwritable(shr->formula, m_sText);
++					clcSharedAt()[m_oSi->GetValue()] = XLS::CellRef(lost ? -1 : (int)xlsFmla->cell.rw, (int)xlsFmla->cell.col, false, false);
++					if(lost) FmlaUnion->m_SharedFormula.reset();
++				}
++				if(m_oSi.IsInit() && clcSharedAt().count(m_oSi->GetValue()) && clcSharedAt()[m_oSi->GetValue()].row >= 0)
++				{
++					auto SharedFmlaRef = clcSharedAt()[m_oSi->GetValue()];
+ 					auto cellPos = new XLS::PtgExp;
+ 					cellPos->row = SharedFmlaRef.row;
+ 					cellPos->col = SharedFmlaRef.column;
+@@ -2878,26 +2900,20 @@ namespace OOX
  				return;
  			bool isReal = false;
  			double realCache = 0;
@@ -2261,7 +2601,7 @@ index 9a8142ad..f60b0166 100644
  			}
  			auto cellType = m_oType->GetValue();
  			if(SharedFormulasRef::ArrayRefsLocations && SharedFormulasRef::ArrayRefsLocations->size())
-@@ -2919,7 +2913,16 @@ namespace OOX
+@@ -2919,7 +2935,16 @@ namespace OOX
  				{
  					case SimpleTypes::Spreadsheet::celltypeNumber:
  					{
@@ -2279,7 +2619,7 @@ index 9a8142ad..f60b0166 100644
  						{
  
  							auto  cellNumber = new XLS::Number;
-@@ -3028,6 +3031,17 @@ namespace OOX
+@@ -3028,6 +3053,17 @@ namespace OOX
  					case SimpleTypes::Spreadsheet::celltypeStr:
  					{
  
@@ -2297,7 +2637,34 @@ index 9a8142ad..f60b0166 100644
  							auto CellBlank = new XLS::Blank;
  							CellBlank->cell.rw = CellReference.row;
  							CellBlank->cell.col = CellReference.column;
-@@ -5232,6 +5246,19 @@ namespace OOX
+@@ -3098,7 +3134,18 @@ namespace OOX
+ 				if(cellType != SimpleTypes::Spreadsheet::celltypeNumber)
+ 					FmlaCell->val.data.fExprO = 0xFFFF;
+ 				if(m_oFormula.IsInit())
++				{
+ 					m_oFormula->toXls(castedPtr->cellContent);
++					auto kind = m_oFormula->m_oT.IsInit() ? m_oFormula->m_oT->GetValue() : SimpleTypes::Spreadsheet::ECellFormulaType::cellformulatypeNormal;
++					if((kind == SimpleTypes::Spreadsheet::ECellFormulaType::cellformulatypeNormal && clcUnwritable(FmlaCell->formula, m_oFormula->m_sText)) ||
++						(kind == SimpleTypes::Spreadsheet::ECellFormulaType::cellformulatypeShared && FmlaCell->formula.rgce.sequence.empty()))
++					{	// clocell: the value stays, the formula does not
++						m_oFormula.reset();
++						castedPtr->cellContent = XLS::BaseObjectPtr();
++						toXLS(cellPtr);
++						return;
++					}
++				}
+ 			}
+ 		}
+         void CCell::toBin(XLS::StreamCacheWriterPtr& writer)
+@@ -5197,6 +5244,7 @@ namespace OOX
+ 	XLS::BaseObjectPtr CSheetData::toXLS()
+ 	{
+ 		std::vector<CellRangeRef> shared_formulas_locations_ref;
++		clcSharedAt().clear();
+ 		auto cellTable = new XLS::CELLTABLE(shared_formulas_locations_ref);
+ 		auto tablePtr = XLS::BaseObjectPtr(cellTable);
+ 		auto cellGroup = new XLS::CELL_GROUP(shared_formulas_locations_ref);
+@@ -5232,6 +5280,19 @@ namespace OOX
  			if(row->m_oR.IsInit() && row->m_oR->GetValue() > 65535)
  				return;
  			groupPtr->m_arRows.push_back(row->toXLS());
