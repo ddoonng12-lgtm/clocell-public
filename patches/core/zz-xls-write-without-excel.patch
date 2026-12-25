@@ -212,6 +212,29 @@ index 5adec9f7..622eaed0 100644
      }
      record << rwMic << rwMac;
      record << colMic << colMac;
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.cpp
+index d4f911dd..8b96d990 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.cpp
+@@ -234,12 +234,14 @@ void Lbl::writeFields(CFRecord& record)
+ 		if(cch)
+ 			record << Name_bin;
+         auto rgceStart = record.getRdPtr();
+-        rgce.save(record);
+-
++        // clocell: the length counts the tokens only, array values follow them
++        rgce.rgce.save(record);
+         unsigned short cce = record.getRdPtr() - rgceStart;
+-        record.RollRdPtrBack(record.getRdPtr() - ccePos);
++        rgce.rgcb.save(record);
++        const auto end = record.getRdPtr();
++        record.RollRdPtrBack(end - ccePos);
+         record << cce;
+-        record.skipNunBytes((rgceStart - record.getRdPtr()) + cce);
++        record.skipNunBytes(end - record.getRdPtr());
+ 	}
+ 
+ 	else
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp
 index 36dee7d8..0bcc9ef6 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.cpp
@@ -2355,20 +2378,22 @@ index dd696bf4..2468e4e0 100644
  			EElementType CAutofilter::getType () const
  			{
 diff --git a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
-index f0550a3d..f9fb34e6 100644
+index f0550a3d..e9e328b4 100644
 --- a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
 +++ b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
-@@ -38,7 +38,9 @@
+@@ -38,7 +38,11 @@
  
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Lbl.h"
 +#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgErr.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgRef.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgArea.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgList.h"
 +#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgArea3d.h"
  #include "../../Common/SimpleTypes_Shared.h"
  
  namespace OOX
-@@ -173,8 +175,21 @@ namespace OOX
+@@ -173,8 +177,21 @@ namespace OOX
  				name->Name_bin = m_oName.get();
  			else
  				name->Name_bin = L"";
@@ -2391,7 +2416,7 @@ index f0550a3d..f9fb34e6 100644
  			if(m_oPublishToServer.IsInit())
  				name->fPublished = m_oPublishToServer->GetValue();
  			if(m_oFunctionGroupId.IsInit())
-@@ -200,6 +215,23 @@ namespace OOX
+@@ -200,6 +217,25 @@ namespace OOX
  			if(m_oRef.IsInit())
  				name->rgce.parseStringFormula(m_oRef.get(), L"NameParsedFormula");
  			parseFmlaValueType(name->rgce);
@@ -2399,8 +2424,10 @@ index f0550a3d..f9fb34e6 100644
 +			if(m_oRef.IsInit() && m_oRef->find(L"#NAME?") == std::wstring::npos)
 +				for(size_t k = 0; k < name->rgce.rgce.sequence.size(); ++k)
 +				{
-+					auto err = dynamic_cast<XLS::PtgErr*>(name->rgce.rgce.sequence[k].get());
-+					if(!err || !err->clcIsName()) continue;
++					auto token = name->rgce.rgce.sequence[k].get();
++					auto err = dynamic_cast<XLS::PtgErr*>(token);
++					// a cell without its sheet cannot stand in a name (it is a word that looks like a cell: BlankMacro1)
++					if(!(err && err->clcIsName()) && !dynamic_cast<XLS::PtgRef*>(token) && !dynamic_cast<XLS::PtgArea*>(token)) continue;
 +					name->rgce.rgce.sequence.clear();
 +					name->rgce.rgce.sequence.push_back(XLS::PtgPtr(new XLS::PtgErr(L"#REF!")));
 +					break;
