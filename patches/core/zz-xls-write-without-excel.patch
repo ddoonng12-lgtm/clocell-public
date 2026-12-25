@@ -2318,10 +2318,20 @@ index 9a8142ad..f60b0166 100644
  			{
  				processCell(cell, groupPtr, shared_formulas_locations_ref);
 diff --git a/OOXML/XlsxFormat/Worksheets/Worksheet.cpp b/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
-index 3134fa4d..532bc432 100644
+index 3134fa4d..b850f86f 100644
 --- a/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
 +++ b/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
-@@ -71,6 +71,13 @@
+@@ -63,6 +63,9 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CONDFMT12.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/OBJECTS.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FEAT11.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CELLTABLE.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/CELLTABLE.h"
++#include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Row.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/MSODRAWINGGROUP.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/GlobalsSubstream.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/CondFmt12.h"
+@@ -71,6 +74,13 @@
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/Feature11.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/List12.h"
  
@@ -2335,7 +2345,7 @@ index 3134fa4d..532bc432 100644
  #include "../../../OdfFile/Common/logging.h"
  
  namespace OOX
-@@ -380,6 +387,181 @@ namespace OOX
+@@ -380,6 +390,181 @@ namespace OOX
  			}
  
  		}
@@ -2517,7 +2527,7 @@ index 3134fa4d..532bc432 100644
  		XLS::BaseObjectPtr CWorksheet::toXLS(XLS::BaseObjectPtr globalsPtr)
  		{
  			auto worksheetPtr = new XLS::WorksheetSubstream(0);
-@@ -397,6 +579,7 @@ namespace OOX
+@@ -397,6 +582,7 @@ namespace OOX
  				worksheetPtr->m_Dimensions = m_oDimension->toXLS();
  			if(m_oCols.IsInit())
  				worksheetPtr->m_COLUMNS = m_oCols->toXLS();
@@ -2525,7 +2535,7 @@ index 3134fa4d..532bc432 100644
  			if (m_oMergeCells.IsInit())
  				worksheetPtr->m_arMergeCells = m_oMergeCells->toXLS();
  			if(m_oSheetViews.IsInit())
-@@ -431,7 +614,7 @@ namespace OOX
+@@ -431,11 +617,27 @@ namespace OOX
  					}
  			}
  			if(m_oHyperlinks.IsInit())
@@ -2534,7 +2544,27 @@ index 3134fa4d..532bc432 100644
  			if(m_oDataValidations.IsInit())
  				worksheetPtr->m_DVAL = m_oDataValidations->toXLS();
  			if(m_oSheetData.IsInit())
-@@ -467,9 +650,10 @@ namespace OOX
+ 				worksheetPtr->m_CELLTABLE = m_oSheetData->toXLS();
++			{	// clocell: the size of the sheet comes from its cells, the one in the file is often missing or "A1"
++				int r0 = 65536, r1 = 0, c0 = 256, c1 = 0;
++				auto table = static_cast<XLS::CELLTABLE*>(worksheetPtr->m_CELLTABLE.get());
++				if (table)
++					for (auto& g : table->m_arCellGroups)
++						for (auto& i : static_cast<XLS::CELL_GROUP*>(g.get())->m_arRows)
++						{
++							auto row = static_cast<XLS::Row*>(i.get());
++							r0 = (std::min)(r0, (int)row->rw); r1 = (std::max)(r1, (int)row->rw + 1);
++							if (row->colMac > 0) { c0 = (std::min)(c0, (int)row->colMic); c1 = (std::max)(c1, (int)row->colMac); }
++						}
++				if (!r1) r0 = 0;
++				if (!c1) c0 = 0;
++				ClcXls::Bytes d; ClcXls::p4(d, r0); ClcXls::p4(d, r1); ClcXls::p2(d, c0); ClcXls::p2(d, c1); ClcXls::p2(d, 0);
++				worksheetPtr->m_Dimensions = ClcXls::raw(0x200, d);
++			}
+ 			if(m_oDataConsolidate.IsInit())
+ 				worksheetPtr->m_DCON = m_oDataConsolidate->toXLS();
+ 			if(m_pComments != nullptr)
+@@ -467,9 +669,10 @@ namespace OOX
  				auto castedDrawing = Get<OOX::File>(drawingId);
  				auto drawingPtr = static_cast<OOX::Spreadsheet::CDrawing*>(castedDrawing.GetPointer());
  				drawingPtr->toXls(globalsPtr, sheetPtr);
