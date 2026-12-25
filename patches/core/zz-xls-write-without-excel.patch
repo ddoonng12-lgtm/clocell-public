@@ -104,6 +104,40 @@ index 095da4cd..5c924f8c 100644
              mbat_blocks.push_back(newmetaIdx);
              if (header->num_mbat == 0)
                  header->mbat_start = newmetaIdx;
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp
+index a70056ae..72ec4af3 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.cpp
+@@ -40,6 +40,7 @@
+ 
+ #include "../Biff_structures/AFDOper.h"
+ #include "../Biff_structures/AF12Criteria.h"
++#include "../Biff_structures/AF12DateInfo.h"
+ #include "../Biff_structures/AF12CellIcon.h"
+ 
+ namespace XLS
+@@ -101,13 +102,20 @@ void AutoFilter12::readFields(CFRecord& record)
+ 		record >> frtRefHeaderContinue;
+ 		if (frtRefHeaderContinue.rt == 0x087F)
+ 		{		
+-			if ( ft == 0 && cCriteria > 0)
++			if ( ft == 0 && arAF12Criteries.size() < cCriteria)
+ 			{
+ 				AF12CriteriaPtr item(new AF12Criteria);
+ 				item->load(record);
+ 				
+ 				arAF12Criteries.push_back(item);
+ 			}
++			else if ( ft == 0 && arAF12DateInfo.size() < cDateGroupings)
++			{
++				BiffStructurePtr item(new AF12DateInfo);
++				item->load(record);
++
++				arAF12DateInfo.push_back(item);
++			}
+ 		}		
+ 	}
+ }
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp
 index e24c09f1..7bba6b99 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_records/ColInfo.cpp
@@ -189,6 +223,28 @@ index ab3d39ba..246c23c5 100644
  					}
  				}
  			}
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/AFDOperXNum.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/AFDOperXNum.cpp
+index ba11a985..40864e14 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/AFDOperXNum.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/AFDOperXNum.cpp
+@@ -35,6 +35,7 @@
+ 
+ #include "AFDOperXNum.h"
+ #include "Xnum.h"
++#include <cstring>
+ 
+ namespace XLS
+ {
+@@ -49,7 +50,8 @@ void AFDOperXNum::load(CFRecord& record)
+ 	_UINT32 v1, v2;
+ 	record >> v1 >> v2;
+ 
+-	val = 0;
++	unsigned long long n = ((unsigned long long)v2 << 32) | v1;	// Clocell: was always 0
++	memcpy(&val, &n, 8);
+ }
+ 
+ void AFDOperXNum::save(CFRecord& record)
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp
 index 9b946c45..d7eee20d 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/Cell.cpp
@@ -231,6 +287,39 @@ index 4efb629a..1552c035 100644
  	width = (int)(((256. * width + ((int)(128. / Digit_Width ))) / 256. ) * Digit_Width ); //in pixels
  	
  	_dxR = dxR / 1024. * width * 9525.; 
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp
+index f37cd605..5c7fc512 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.cpp
+@@ -51,10 +51,16 @@ PtgAreaN::PtgAreaN(const std::wstring& word, const PtgDataType data_type, const
+ {
+ 	area -= cell_base_ref;
+     areaXlsb -= cell_base_ref;
++	fromText = true;
+ }
+ 
+ void PtgAreaN::set_base_ref(const CellRef& cell_base_ref_new)
+ {
++	if (!fromText)
++	{
++		cell_base_ref = cell_base_ref_new;
++		return;
++	}
+ 	area += cell_base_ref;
+     areaXlsb += cell_base_ref;
+ 	
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.h b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.h
+index 6a18d2f0..717411df 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.h
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/PtgAreaN.h
+@@ -65,6 +65,7 @@ public:
+     GlobalWorkbookInfoPtr	global_info;
+ 
+ 	CellRef cell_base_ref;
++	bool fromText = false; // clocell: loaded areas hold distances already, only typed ones move with the base
+ 	RgceAreaRel area;
+     XLSB::RgceAreaRel areaXlsb; // in biff12
+ };
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
 index 7196a57c..ffbb0f78 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_structures/RkRec.cpp
@@ -298,6 +387,205 @@ index d8d10157..b8666f16 100644
      const bool parseToPtgs(const std::wstring& assembled_formula, Rgce& rgce, RgbExtra& rgb, const std::wstring & tag_name);
  
  private:
+diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp
+index 6ff917ee..0c54b6a3 100644
+--- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp
++++ b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/AUTOFILTER_bu.cpp
+@@ -41,6 +41,11 @@
+ #include "../Biff_records/AutoFilter.h"
+ #include "../Biff_records/ContinueFrt12.h"
+ #include "../Biff_structures/AF12Criteria.h"
++#include "../Biff_structures/AF12DateInfo.h"
++
++#include <sstream>
++#include <cstring>
++#include <iomanip>
+ 
+ namespace XLS
+ {
+@@ -185,6 +190,24 @@ const bool AUTOFILTER::saveContent(BinProcessor& proc)
+     return true;
+ }
+ 
++// the number of a filter criterion as text, empty when it is not a number
++static std::wstring clcNumber(AFDOper& oper)
++{
++	double v = 0;
++	if (oper.vt == 0x04) v = oper.vtValueNum.val;
++	else if (oper.vt == 0x02)
++	{
++		const int rk = (int)oper.vtValueRk.rk;
++		if (rk & 2) v = rk >> 2;
++		else { unsigned long long n = (unsigned long long)((unsigned int)rk & 0xFFFFFFFC) << 32; memcpy(&v, &n, 8); }
++		if (rk & 1) v /= 100;
++	}
++	else if (oper.vt == 0x08) return (oper.vtValueBool.bes & 255) ? L"1" : L"0";
++	else return L"";
++	std::wstringstream s; s << std::setprecision(15) << v;
++	return s.str();
++}
++
+ int AUTOFILTER::serialize(std::wostream & stream)
+ {
+ 	if (m_AutoFilterInfo == NULL) return 0;
+@@ -249,49 +272,128 @@ int AUTOFILTER::serialize(std::wostream & stream)
+ 			//}
+ 			//else
+ 			{				
+-				for (size_t i = 0 ; i < m_arFilters.size(); i++)//todooo do for remaining - count_columns (hidden)
++				// Clocell: every kind of criterion, not only one or two texts
++				std::map<int, AutoFilter*> simple;
++				std::map<int, int> entries;
++				for (size_t i = 0 ; i < m_arFilters.size(); i++)
+ 				{
+ 					AutoFilter * filter = dynamic_cast<AutoFilter*>(m_arFilters[i].get());
++					if (filter == NULL) continue;
++					simple[filter->iEntry] = filter; entries[filter->iEntry] = 1;
++				}
++				for (std::map<int, std::vector<BaseObjectPtr>>::iterator it12 = m_mapFilters12.begin(); it12 != m_mapFilters12.end(); ++it12)
++					entries[it12->first] = 1;
++
++				for (std::map<int, int>::iterator itE = entries.begin(); itE != entries.end(); ++itE)
++				{
++					AutoFilter * filter = simple.find(itE->first) == simple.end() ? NULL : simple[itE->first];
++					std::vector<std::wstring> values; std::vector<AF12DateInfo*> dates; bool blank = false, hidden = false;
++
++					std::map<int, std::vector<BaseObjectPtr>>::iterator itF = m_mapFilters12.find(itE->first);
++					if (itF != m_mapFilters12.end())
++					{
++						for (size_t j = 0 ; j < itF->second.size(); j++)
++						{
++							AutoFilter12* af12 = dynamic_cast<AutoFilter12*>(itF->second[j].get());
++							if (af12 == NULL) continue;
++							if (af12->fHideArrow) hidden = true;
++							for (size_t k = 0; k < af12->arAF12DateInfo.size(); k++)
++							{
++								AF12DateInfo* date = dynamic_cast<AF12DateInfo*>(af12->arAF12DateInfo[k].get());
++								if (date) dates.push_back(date);
++							}
++
++							for (size_t k = 0 ; k < af12->arAF12Criteries.size(); k++)
++							{
++								AF12Criteria * af12Criteria = dynamic_cast<AF12Criteria *>(af12->arAF12Criteries[k].get());
++								if (af12Criteria == NULL) continue;
++								std::wstring val = af12Criteria->_str;
++								if (af12Criteria->doper.vt == 0x0C) blank = true;
++								else if (val.empty()) val = clcNumber(af12Criteria->doper);
++								if (!val.empty()) values.push_back(val);
++							}
++						}
++					}
++					std::vector<std::pair<AFDOper*, std::wstring>> opers;
++					if (filter && !filter->fTopN)
++					{
++						if (filter->doper1.vt != 0) opers.push_back(std::make_pair(&filter->doper1, filter->str1));
++						if (filter->doper2.vt != 0) opers.push_back(std::make_pair(&filter->doper2, filter->str2));
++					}
++					bool custom = false;
++					for (size_t k = 0; k < opers.size(); ++k)
++					{
++						if (opers[k].second.empty()) opers[k].second = clcNumber(*opers[k].first);
++						if (opers[k].first->grbitSign != 2 || (opers.size() == 2 && filter->wJoin == 0) || opers[k].second.find_first_of(L"*?") != std::wstring::npos) custom = true;
++					}
+ 					CP_XML_NODE(L"filterColumn")
+ 					{
+-						CP_XML_ATTR(L"colId", filter->iEntry);
+-						
+-						CP_XML_NODE(L"filters")
++						CP_XML_ATTR(L"colId", itE->first);
++						if (hidden) CP_XML_ATTR(L"hiddenButton", 1);
++
++						if (values.empty() && !blank && filter && filter->fTopN)
+ 						{
+-							if (filter->fSimple1 && !filter->str1.empty())
++							CP_XML_NODE(L"top10")
+ 							{
+-								CP_XML_NODE(L"filter")
+-								{
+-									CP_XML_ATTR(L"val", filter->str1);
+-								}
++								if (!filter->fTop) CP_XML_ATTR(L"top", 0);
++								if (filter->fPercent) CP_XML_ATTR(L"percent", 1);
++								CP_XML_ATTR(L"val", filter->wTopN);
++								std::wstring limit = clcNumber(filter->doper1);
++								if (!limit.empty()) CP_XML_ATTR(L"filterVal", limit);
+ 							}
+-							if (filter->fSimple2 && !filter->str2.empty())
++						}
++						else if (values.empty() && !blank && custom)
++						{
++							CP_XML_NODE(L"customFilters")
+ 							{
+-								CP_XML_NODE(L"filter")
++								if (opers.size() == 2 && filter->wJoin == 0) CP_XML_ATTR(L"and", 1);
++								for (size_t k = 0; k < opers.size(); ++k)
+ 								{
+-									CP_XML_ATTR(L"val", filter->str2);
++									CP_XML_NODE(L"customFilter")
++									{
++										switch (opers[k].first->grbitSign)
++										{
++											case 1: CP_XML_ATTR(L"operator", L"lessThan"); break;
++											case 3: CP_XML_ATTR(L"operator", L"lessThanOrEqual"); break;
++											case 4: CP_XML_ATTR(L"operator", L"greaterThan"); break;
++											case 5: CP_XML_ATTR(L"operator", L"notEqual"); break;
++											case 6: CP_XML_ATTR(L"operator", L"greaterThanOrEqual"); break;
++										}
++										CP_XML_ATTR(L"val", opers[k].second.empty() ? std::wstring(L" ") : opers[k].second);
++									}
+ 								}
+ 							}
+-
+-							std::map<int, std::vector<BaseObjectPtr>>::iterator itF = m_mapFilters12.find(filter->iEntry);
+-							if (itF != m_mapFilters12.end())
++						}
++						else
++						{
++							for (size_t k = 0; k < opers.size() && itF == m_mapFilters12.end(); ++k)
++							{
++								if (opers[k].second.empty()) blank = true;
++								else values.push_back(opers[k].second);
++							}
++							CP_XML_NODE(L"filters")
+ 							{
+-								for (size_t j = 0 ; j < itF->second.size(); j++)
++								if (blank) CP_XML_ATTR(L"blank", 1);
++								for (size_t k = 0; k < values.size(); ++k)
+ 								{
+-									AutoFilter12* af12 = dynamic_cast<AutoFilter12*>(itF->second[j].get());
+-									if (af12 == NULL) continue;
+-
+-									for (size_t k = 0 ; k < af12->arAF12Criteries.size(); k++)
++									CP_XML_NODE(L"filter")
+ 									{
+-										AF12Criteria * af12Criteria = dynamic_cast<AF12Criteria *>(af12->arAF12Criteries[k].get());
+-										
+-										if (af12Criteria == NULL) continue;
+-										if (af12Criteria->_str.empty()) continue;
+-
+-										CP_XML_NODE(L"filter")
+-										{									
+-											CP_XML_ATTR(L"val", af12Criteria->_str);
+-										}
++										CP_XML_ATTR(L"val", values[k]);
++									}
++								}
++								static const wchar_t* unit[6] = { L"year", L"month", L"day", L"hour", L"minute", L"second" };
++								for (size_t k = 0; k < dates.size(); ++k)
++								{
++									if (dates[k]->nodeType > 5) continue;
++									CP_XML_NODE(L"dateGroupItem")
++									{
++										CP_XML_ATTR(L"year", dates[k]->year);
++										if (dates[k]->nodeType > 0) CP_XML_ATTR(L"month", dates[k]->month);
++										if (dates[k]->nodeType > 1) CP_XML_ATTR(L"day", dates[k]->day);
++										if (dates[k]->nodeType > 2) CP_XML_ATTR(L"hour", dates[k]->hour);
++										if (dates[k]->nodeType > 3) CP_XML_ATTR(L"minute", dates[k]->minute);
++										if (dates[k]->nodeType > 4) CP_XML_ATTR(L"second", dates[k]->second);
++										CP_XML_ATTR(L"dateTimeGrouping", unit[dates[k]->nodeType]);
+ 									}
+ 								}
+ 							}
 diff --git a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp b/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp
 index 37b8b972..2ba60842 100644
 --- a/MsBinaryFile/XlsFile/Format/Logic/Biff_unions/FORMATTING.cpp
@@ -456,10 +744,10 @@ index 360302b7..79134199 100644
  	std::vector<BaseObjectPtr>		m_arBUNDLESHEET;
 diff --git a/OOXML/XlsxFormat/Drawing/ClcXls.h b/OOXML/XlsxFormat/Drawing/ClcXls.h
 new file mode 100644
-index 00000000..a59ce64d
+index 00000000..3049a6a1
 --- /dev/null
 +++ b/OOXML/XlsxFormat/Drawing/ClcXls.h
-@@ -0,0 +1,847 @@
+@@ -0,0 +1,928 @@
 +// Clocell: writes the drawing layer (pictures, text boxes, shapes, comments, charts) of BIFF8 files
 +// the way Excel itself lays it out, and resolves colours for the 56-entry palette.
 +#pragma once
@@ -476,6 +764,8 @@ index 00000000..a59ce64d
 +#include <cstdlib>
 +#include <algorithm>
 +#include <cwctype>
++#include <cwchar>
++#include <cstring>
 +
 +namespace ClcXls
 +{
@@ -749,7 +1039,7 @@ index 00000000..a59ce64d
 +
 +	struct Shape
 +	{
-+		enum Kind { Pic, Sp, Comment, Chart } kind;
++		enum Kind { Pic, Sp, Comment, Chart, Drop } kind;
 +		int mso;
 +		unsigned int flags;							// flips, connector
 +		unsigned short a[9];						// client anchor
@@ -1181,6 +1471,12 @@ index 00000000..a59ce64d
 +	}
 +	inline Bytes objRecord(const Shape& s, int id)
 +	{
++		if (s.kind == Shape::Drop)
++		{
++			static const unsigned char d[] = { 0x01, 0x21, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0x0C,0, 0x14,0, 0,0,0,0, 0,0, 0,0, 0x64,0, 1,0, 0x0A,0, 0,0, 0x10,0, 1,0, 0x13,0, 0xEE,0x1F, 0,0, 0,0, 0,0, 1,3, 0,0, 2,0, 8,0, 0x57,0, 0,0, 0,0 };
++			Bytes r; p2(r, 0x15); p2(r, 0x12); p2(r, 0x14); p2(r, id); r.insert(r.end(), d, d + sizeof(d));
++			return r;
++		}
 +		Bytes b; int ot = s.kind == Shape::Pic ? 8 : s.textBox ? 6 : 0x1E;
 +		p2(b, 0x15); p2(b, 0x12); p2(b, ot); p2(b, id); p2(b, 0x6011); p4(b, 0); p4(b, 0); p4(b, 0);
 +		if (ot == 8) { p2(b, 7); p2(b, 2); p2(b, 0xFFFF); p2(b, 8); p2(b, 2); p2(b, 0); }
@@ -1213,6 +1509,79 @@ index 00000000..a59ce64d
 +		}
 +	};
 +	inline XLS::BaseObjectPtr raw(int type, const Bytes& b) { Raw* r = new Raw; r->recs.push_back(std::make_pair(type, b)); return XLS::BaseObjectPtr(r); }
++
++	// ---------------------------------------------------------------- AutoFilter
++	// "A1:D20" -> zero based corners
++	inline bool range(const std::wstring& s, int& c0, int& r0, int& c1, int& r1)
++	{
++		int v[4] = { 0, 0, 0, 0 }, k = 0; bool digit = false;
++		for (size_t i = 0; i < s.size(); ++i)
++		{
++			wchar_t c = s[i];
++			if (c == L'$') continue;
++			if (c == L'!') { v[0] = v[1] = v[2] = v[3] = 0; k = 0; digit = false; continue; }
++			if (c == L':') { if (k) return false; k = 2; digit = false; continue; }
++			if (c >= L'a' && c <= L'z') c -= 32;
++			if (c >= L'A' && c <= L'Z' && !digit) v[k] = v[k] * 26 + (c - L'A' + 1);
++			else if (c >= L'0' && c <= L'9') { digit = true; v[k + 1] = v[k + 1] * 10 + (c - L'0'); }
++			else return false;
++		}
++		if (!k) { v[2] = v[0]; v[3] = v[1]; }
++		if (v[0] < 1 || v[1] < 1 || v[2] < v[0] || v[3] < v[1] || v[0] > 256 || v[1] > 65536) return false;
++		c0 = v[0] - 1; r0 = v[1] - 1; c1 = (std::min)(v[2], 256) - 1; r1 = (std::min)(v[3], 65536) - 1;
++		return true;
++	}
++	struct Criterion { int sign; std::wstring val; bool blank; Criterion() : sign(2), blank(false) {} };
++	inline bool number(const std::wstring& s, double& v)
++	{
++		if (s.empty()) return false;
++		for (size_t i = 0; i < s.size(); ++i) if (!(s[i] >= L'0' && s[i] <= L'9') && s[i] != L'.' && s[i] != L'-' && s[i] != L'+' && s[i] != L'E' && s[i] != L'e') return false;
++		wchar_t* e = NULL; v = std::wcstod(s.c_str(), &e);
++		return e && !*e;
++	}
++	inline Bytes autoFilter(int col, const std::vector<Criterion>& c, bool both)
++	{
++		Bytes b, tail; int fl = both || c.size() < 2 ? 0 : 1;
++		for (size_t i = 0; i < c.size() && i < 2; ++i) if (c[i].sign == 2) fl |= 4 << i;
++		p2(b, col); p2(b, fl);
++		for (size_t i = 0; i < 2; ++i)
++		{
++			double v = 0;
++			if (i >= c.size()) { b.insert(b.end(), 10, 0); continue; }
++			if (c[i].blank || (c[i].val.empty() && c[i].sign == 2) || (c[i].val.empty() && c[i].sign == 5))
++			{
++				b.push_back(c[i].sign == 5 ? 0x0E : 0x0C); b.push_back(c[i].sign == 5 ? 5 : 2); b.insert(b.end(), 8, 0);
++			}
++			else if (number(c[i].val, v))
++			{
++				b.push_back(4); b.push_back(c[i].sign);
++				unsigned char d[8]; memcpy(d, &v, 8); b.insert(b.end(), d, d + 8);
++			}
++			else
++			{
++				Bytes u; utf16(u, c[i].val.substr(0, 252));
++				b.push_back(6); b.push_back(c[i].sign); p4(b, 0); b.push_back((unsigned char)(u.size() / 2)); b.push_back(c[i].val.find_first_of(L"*?") == std::wstring::npos ? 1 : 0); p2(b, 0);
++				tail.push_back(1); add(tail, u);
++			}
++		}
++		add(b, tail);
++		return b;
++	}
++	inline Bytes autoFilterTop(int col, int n, bool top, bool percent)
++	{
++		Bytes b; p2(b, col); p2(b, 0x10 | (top ? 0x20 : 0) | (percent ? 0x40 : 0) | ((n > 500 ? 500 : n < 1 ? 1 : n) << 7));
++		double v = n; unsigned char d[8]; memcpy(d, &v, 8);
++		b.push_back(4); b.push_back(top ? 6 : 3); b.insert(b.end(), d, d + 8); b.insert(b.end(), 10, 0);
++		return b;
++	}
++	// the arrow button of a filtered column
++	inline Shape dropDown(int col, int row)
++	{
++		Shape s; s.kind = Shape::Drop; s.mso = 201;
++		s.prop[0x7F] = 0x01040104; s.prop[0xBF] = 0x00080008; s.prop[0x1FF] = 0x00080000; s.prop[0x3BF] = 0x00020000;
++		s.a[0] = 1; s.a[1] = col; s.a[3] = row; s.a[5] = (std::min)(col + 1, 255); s.a[6] = col < 255 ? 0 : 1024; s.a[7] = (std::min)(row + 1, 65535); s.a[8] = row < 65535 ? 0 : 256;
++		return s;
++	}
 +
 +	// ---------------------------------------------------------------- pictures of the workbook
 +	struct Blips
@@ -1600,6 +1969,111 @@ index a7148630..0c478a79 100644
  		}
  		void CStyles::SetBordersXLS(XLS::BaseObjectPtr XFSPtr, XLS::BaseObjectPtr workbookPtr)
  		{
+diff --git a/OOXML/XlsxFormat/Table/Autofilter.cpp b/OOXML/XlsxFormat/Table/Autofilter.cpp
+index dd696bf4..2468e4e0 100644
+--- a/OOXML/XlsxFormat/Table/Autofilter.cpp
++++ b/OOXML/XlsxFormat/Table/Autofilter.cpp
+@@ -68,6 +68,7 @@
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/SortData.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/FilterMode.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilterInfo.h"
++#include "../Drawing/ClcXls.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/DXFN12.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/AF12Criteria.h"
+@@ -1876,25 +1877,81 @@ namespace OOX
+ 			void CAutofilter::toXLS(XLS::BaseObjectPtr autoFilterPtr)
+ 			{
+ 				auto castedPtr = static_cast<XLS::SORTANDFILTER*>(autoFilterPtr.get());
+-				castedPtr->m_FilterMode = XLS::BaseObjectPtr(new XLS::FilterMode);
++				// Clocell: count = columns of the range, FilterMode only while a filter is on, one record per filtered column
++				int c0 = 0, r0 = 0, c1 = 0, r1 = 0;
++				if(!m_oRef.IsInit() || !ClcXls::range(m_oRef->GetValue(), c0, r0, c1, r1)) return;
+ 				auto filterUnion = new XLS::AUTOFILTER;
+ 				castedPtr->m_AUTOFILTER = XLS::BaseObjectPtr(filterUnion);
++				auto filterInfo = new XLS::AutoFilterInfo;
++				filterUnion->m_AutoFilterInfo = XLS::BaseObjectPtr(filterInfo);
++				filterInfo->cEntries = c1 - c0 + 1;
++				bool on = false;
++				for(auto i : m_arrItems)
+ 				{
+-					auto filterInfo = new XLS::AutoFilterInfo;
+-					filterUnion->m_AutoFilterInfo = XLS::BaseObjectPtr(filterInfo);
+-					filterInfo->cEntries = m_arrItems.size();
+-					for(auto i : m_arrItems)
++					const int col = i->m_oColId.IsInit() ? (int)i->m_oColId->GetValue() : 0;
++					if(col > c1 - c0) continue;
++					if(i->m_oColorFilter.IsInit() || i->m_oDynamicFilter.IsInit() || i->m_oTop10.IsInit()) on = true;
++					std::vector<ClcXls::Criterion> crit; bool simple = true, both = false;
++					if(i->m_oTop10.IsInit())
++					{
++						int n = i->m_oTop10->m_oVal.IsInit() ? (int)i->m_oTop10->m_oVal->GetValue() : 10;
++						bool top = !i->m_oTop10->m_oTop.IsInit() || i->m_oTop10->m_oTop->GetValue(), pct = i->m_oTop10->m_oPercent.IsInit() && i->m_oTop10->m_oPercent->GetValue();
++						filterUnion->m_arFilters.push_back(ClcXls::raw(0x9E, ClcXls::autoFilterTop(col, n, top, pct)));
++						continue;
++					}
++					if(i->m_oCustomFilters.IsInit())
+ 					{
+-						filterUnion->m_arFilters.push_back(i->toXLS());
+-						if(m_oRef.IsInit())
++						both = i->m_oCustomFilters->m_oAnd.IsInit() && i->m_oCustomFilters->m_oAnd->GetValue();
++						for(auto k : i->m_oCustomFilters->m_arrItems)
+ 						{
+-							auto tempCol = static_cast<XLS::AutoFilter12*>(filterUnion->m_arFilters.back().get());
+-							tempCol->frtRefHeader.grbitFrt.fFrtRef = true;
+-							tempCol->frtRefHeader.ref8 = m_oRef->GetValue();
++							auto f = static_cast<CCustomFilter*>(k); ClcXls::Criterion c; c.sign = 2;
++							if(f->m_oOperator.IsInit())
++								switch(f->m_oOperator->GetValue())
++								{
++									case SimpleTypes::Spreadsheet::ECustomFilter::customfilterLessThan: c.sign = 1; break;
++									case SimpleTypes::Spreadsheet::ECustomFilter::customfilterLessThanOrEqual: c.sign = 3; break;
++									case SimpleTypes::Spreadsheet::ECustomFilter::customfilterGreaterThan: c.sign = 4; break;
++									case SimpleTypes::Spreadsheet::ECustomFilter::customfilterNotEqual: c.sign = 5; break;
++									case SimpleTypes::Spreadsheet::ECustomFilter::customfilterGreaterThanOrEqual: c.sign = 6; break;
++									default: break;
++								}
++							if(f->m_oVal.IsInit()) c.val = f->m_oVal.get();
++							crit.push_back(c);
+ 						}
+ 					}
++					else if(i->m_oFilters.IsInit())
++					{
++						for(auto k : i->m_oFilters->m_arrItems)
++						{
++							if(k->getType() == et_x_Filter)
++							{
++								ClcXls::Criterion c; c.sign = 2;
++								if(static_cast<CFilter*>(k)->m_oVal.IsInit()) c.val = static_cast<CFilter*>(k)->m_oVal.get();
++								crit.push_back(c);
++							}
++							else if(k->getType() == et_x_DateGroupItem) simple = false;
++						}
++						if(i->m_oFilters->m_oBlank.IsInit() && i->m_oFilters->m_oBlank->GetValue()) { ClcXls::Criterion c; c.sign = 2; c.blank = true; crit.push_back(c); }
++					}
++					if(crit.empty() && simple) continue;
++					on = true;
++					if(simple && crit.size() <= 2)
++						filterUnion->m_arFilters.push_back(ClcXls::raw(0x9E, ClcXls::autoFilter(col, crit, both)));
++					else
++					{
++						auto rec = i->toXLS();
++						auto af = static_cast<XLS::AutoFilter12*>(rec.get());
++						af->frtRefHeader.grbitFrt.fFrtRef = true;
++						af->frtRefHeader.ref8 = m_oRef->GetValue();
++						if(i->m_oFilters.IsInit() && i->m_oFilters->m_oBlank.IsInit() && i->m_oFilters->m_oBlank->GetValue())
++						{
++							auto c = new XLS::AF12Criteria; c->doper.vt = 0x0C; c->doper.grbitSign = 0x02; c->doper.m_bAutoFilter = false;
++							af->arAF12Criteries.push_back(XLS::BiffStructurePtr(c)); af->cCriteria++;
++						}
++						filterUnion->m_arFilters.push_back(rec);
++					}
+ 				}
+-
++				if(on) castedPtr->m_FilterMode = XLS::BaseObjectPtr(new XLS::FilterMode);
+ 			}
+ 			EElementType CAutofilter::getType () const
+ 			{
 diff --git a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp b/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
 index f0550a3d..e13e0b0f 100644
 --- a/OOXML/XlsxFormat/Workbook/DefinedNames.cpp
@@ -1690,6 +2164,63 @@ index 0bc87c36..4fe7da56 100644
  						cols->m_colInfos.push_back(i->toXLS());
  				}
  
+diff --git a/OOXML/XlsxFormat/Worksheets/DataValidation.cpp b/OOXML/XlsxFormat/Worksheets/DataValidation.cpp
+index 6ef3cb50..78e957a7 100644
+--- a/OOXML/XlsxFormat/Worksheets/DataValidation.cpp
++++ b/OOXML/XlsxFormat/Worksheets/DataValidation.cpp
+@@ -45,6 +45,7 @@
+ #include "../../Common/SimpleTypes_Shared.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Binary/CFStreamCacheWriter.h"
+ #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_unions/DVAL.h"
++#include "../Drawing/ClcXls.h"
+ 
+ 
+ namespace OOX
+@@ -337,6 +338,14 @@ xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">");
+ 
+             return objectPtr;
+ 		}
++		// clocell: relative cells are kept as the distance from the first cell of the rule
++		static void clcDvFormula(XLS::DVParsedFormula& fmla, const std::wstring& text, const std::wstring& sqref)
++		{
++			int c0 = 0, r0 = 0, c1 = 0, r1 = 0;
++			if(ClcXls::range(sqref.substr(0, sqref.find(L' ')), c0, r0, c1, r1))
++				fmla.set_base_ref(XLS::CellRef(r0, c0, false, false));
++			fmla.parseStringFormula(text, L"CFParsedFormulaNoCCE");
++		}
+ 		XLS::BaseObjectPtr CDataValidation::toXLS()
+ 		{
+ 			auto ptr = new XLS::Dv;
+@@ -448,8 +457,10 @@ xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">");
+ 
+ 			if(m_oFormula1.IsInit())
+ 			{
+-				if(ptr->valType == XLS::typeDvList)
++				// clocell: only a typed-in list has its commas replaced, and it is marked as such
++				if(ptr->valType == XLS::typeDvList && m_oFormula1->m_sText.find_first_not_of(L" ") != std::wstring::npos && m_oFormula1->m_sText[m_oFormula1->m_sText.find_first_not_of(L" ")] == L'"')
+ 				{
++					ptr->fStrLookup = true;
+ 					size_t pos = 0;
+ 					while ((pos =  m_oFormula1->m_sText.find(L"," , pos)) != std::wstring::npos)
+ 					{
+@@ -457,7 +468,7 @@ xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">");
+ 						pos += 1;
+ 					}
+ 				}
+-				ptr->formula1 = m_oFormula1->m_sText;
++				clcDvFormula(ptr->formula1, m_oFormula1->m_sText, m_oSqRef.IsInit() ? m_oSqRef.get() : std::wstring());
+ 			}
+ 			if(m_oFormula2.IsInit())
+ 			{
+@@ -470,7 +481,7 @@ xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">");
+ 						pos += 1;
+ 					}
+ 				}
+-				ptr->formula2 = m_oFormula2->m_sText;
++				clcDvFormula(ptr->formula2, m_oFormula2->m_sText, m_oSqRef.IsInit() ? m_oSqRef.get() : std::wstring());
+ 			}
+ 
+ 			return XLS::BaseObjectPtr(ptr);
 diff --git a/OOXML/XlsxFormat/Worksheets/SheetData.cpp b/OOXML/XlsxFormat/Worksheets/SheetData.cpp
 index 9a8142ad..f60b0166 100644
 --- a/OOXML/XlsxFormat/Worksheets/SheetData.cpp
@@ -1787,7 +2318,7 @@ index 9a8142ad..f60b0166 100644
  			{
  				processCell(cell, groupPtr, shared_formulas_locations_ref);
 diff --git a/OOXML/XlsxFormat/Worksheets/Worksheet.cpp b/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
-index 3134fa4d..3102843d 100644
+index 3134fa4d..532bc432 100644
 --- a/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
 +++ b/OOXML/XlsxFormat/Worksheets/Worksheet.cpp
 @@ -71,6 +71,13 @@
@@ -2003,14 +2534,18 @@ index 3134fa4d..3102843d 100644
  			if(m_oDataValidations.IsInit())
  				worksheetPtr->m_DVAL = m_oDataValidations->toXLS();
  			if(m_oSheetData.IsInit())
-@@ -467,6 +650,7 @@ namespace OOX
+@@ -467,9 +650,10 @@ namespace OOX
  				auto castedDrawing = Get<OOX::File>(drawingId);
  				auto drawingPtr = static_cast<OOX::Spreadsheet::CDrawing*>(castedDrawing.GetPointer());
  				drawingPtr->toXls(globalsPtr, sheetPtr);
 +				clcReadDrawing(this, worksheetPtr, drawingPtr->GetReadPath().GetPath());
  			}
  
- 			if(m_oTableParts.IsInit())
+-			if(m_oTableParts.IsInit())
++			if(false && m_oTableParts.IsInit()) // clocell: Excel hangs on these table records; the cells stay, the arrows become a sheet filter
+ 			{
+ 				auto feat11 = new XLS::FEAT11;
+ 				worksheetPtr->m_arFEAT11.push_back(XLS::BaseObjectPtr(feat11));
 diff --git a/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp b/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp
 index 46ce092e..3a80131a 100644
 --- a/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp
@@ -2112,7 +2647,7 @@ index 46ce092e..3a80131a 100644
  			{
  				if(m_oPane->m_oState.IsInit())
 diff --git a/OOXML/XlsxFormat/Xlsx.cpp b/OOXML/XlsxFormat/Xlsx.cpp
-index b93cc50a..dd6d8d6f 100644
+index b93cc50a..a0724296 100644
 --- a/OOXML/XlsxFormat/Xlsx.cpp
 +++ b/OOXML/XlsxFormat/Xlsx.cpp
 @@ -68,6 +68,21 @@
@@ -2137,7 +2672,7 @@ index b93cc50a..dd6d8d6f 100644
  #include <iomanip>
  
  OOX::Spreadsheet::CXlsx::CXlsx() : OOX::IFileContainer(dynamic_cast<OOX::Document*>(this))
-@@ -202,8 +217,160 @@ bool OOX::Spreadsheet::CXlsx::Write(const CPath& oDirPath, OOX::CContentTypes &o
+@@ -202,8 +217,213 @@ bool OOX::Spreadsheet::CXlsx::Write(const CPath& oDirPath, OOX::CContentTypes &o
      oContentTypes.Write(oDirPath);
      return true;
  }
@@ -2146,6 +2681,43 @@ index b93cc50a..dd6d8d6f 100644
 +{
 +	CBgraFrame frame;
 +	return frame.OpenFile(from) && frame.SaveFile(to, 4);
++}
++// a filter needs the hidden name _FilterDatabase; the first table of a sheet without its own filter lends its arrows
++static void clcFilterNames(OOX::Spreadsheet::CWorkbook* book, std::vector<OOX::Spreadsheet::CWorksheet*>& sheets)
++{
++	if(!book || !book->m_oSheets.IsInit()) return;
++	for(size_t n = 0; n < sheets.size() && n < book->m_oSheets->m_arrItems.size(); ++n)
++	{
++		auto w = sheets[n];
++		if(!w || w->m_bIsChartSheet) continue;
++		if(!w->m_oAutofilter.IsInit())
++			for(auto file : w->GetContainer())
++			{
++				if(!(file->type() == OOX::SpreadsheetBin::FileTypes::TableBin || file->type() == OOX::Spreadsheet::FileTypes::Table)) continue;
++				auto t = static_cast<OOX::Spreadsheet::CTableFile*>(file.GetPointer());
++				if(!t->m_oTable.IsInit() || !t->m_oTable->m_oAutoFilter.IsInit() || !t->m_oTable->m_oAutoFilter->m_oRef.IsInit()) continue;
++				w->m_oAutofilter.Init();
++				w->m_oAutofilter->m_oRef = t->m_oTable->m_oAutoFilter->m_oRef->GetValue();
++				break;
++			}
++		int c0 = 0, r0 = 0, c1 = 0, r1 = 0;
++		if(!w->m_oAutofilter.IsInit() || !w->m_oAutofilter->m_oRef.IsInit()) continue;
++		if(!ClcXls::range(w->m_oAutofilter->m_oRef->GetValue(), c0, r0, c1, r1)) { w->m_oAutofilter.reset(); continue; }
++		if(!book->m_oDefinedNames.IsInit()) book->m_oDefinedNames.Init();
++		bool has = false;
++		for(auto i : book->m_oDefinedNames->m_arrItems)
++			if(i->m_oName.IsInit() && i->m_oName.get() == L"_xlnm._FilterDatabase" && i->m_oLocalSheetId.IsInit() && (size_t)i->m_oLocalSheetId->GetValue() == n) has = true;
++		if(has || !book->m_oSheets->m_arrItems[n]->m_oName.IsInit()) continue;
++		std::wstring sheet = book->m_oSheets->m_arrItems[n]->m_oName.get(), quoted;
++		for(size_t k = 0; k < sheet.size(); ++k) { quoted += sheet[k]; if(sheet[k] == L'\'') quoted += L'\''; }
++		auto cell = [](int c, int r) { std::wstring s; for(int v = c + 1; v > 0; v = (v - 1) / 26) s.insert(s.begin(), (wchar_t)(L'A' + (v - 1) % 26)); return L"$" + s + L"$" + std::to_wstring(r + 1); };
++		auto name = new OOX::Spreadsheet::CDefinedName();
++		name->m_oName = std::wstring(L"_xlnm._FilterDatabase");
++		name->m_oLocalSheetId.Init(); name->m_oLocalSheetId->SetValue((unsigned int)n);
++		name->m_oHidden.Init(); name->m_oHidden->FromBool(true);
++		name->m_oRef = L"'" + quoted + L"'!" + cell(c0, r0) + L":" + cell(c1, r1);
++		book->m_oDefinedNames->m_arrItems.push_back(name);
++	}
 +}
 +static void clcFinishDrawings(XLS::WorkbookStreamObject* book, XLS::GlobalsSubstream* globals, std::vector<OOX::Spreadsheet::CWorksheet*>& sheets)
 +{
@@ -2169,13 +2741,29 @@ index b93cc50a..dd6d8d6f 100644
 +		fonts.push_back(f); fontIdx.push_back((int)formatting->m_arFonts.size() + 4);
 +		return fontIdx.back();
 +	};
++	size_t sheetNo = 0;
 +	for(auto w : book->m_arWorksheetSubstream)
 +	{
 +		auto ws = dynamic_cast<XLS::WorksheetSubstream*>(w.get());
++		auto src = sheetNo < sheets.size() ? sheets[sheetNo] : NULL; ++sheetNo;
++		std::vector<ClcXls::Shape> arrows; // buttons of the AutoFilter
++		int c0 = 0, r0 = 0, c1 = 0, r1 = 0;
++		if(ws && src && src->m_oAutofilter.IsInit() && src->m_oAutofilter->m_oRef.IsInit() && ClcXls::range(src->m_oAutofilter->m_oRef->GetValue(), c0, r0, c1, r1))
++		{
++			for(int c = c0; c <= c1; ++c)
++			{
++				bool shown = true;
++				for(auto i : src->m_oAutofilter->m_arrItems)
++					if(i->m_oColId.IsInit() && (int)i->m_oColId->GetValue() == c - c0 && ((i->m_oHiddenButton.IsInit() && i->m_oHiddenButton->GetValue()) || (i->m_oShowButton.IsInit() && !i->m_oShowButton->GetValue()))) shown = false;
++				if(shown) arrows.push_back(ClcXls::dropDown(c, r0));
++			}
++			if(!ws->m_OBJECTS && !arrows.empty()) ws->m_OBJECTS = XLS::BaseObjectPtr(new XLS::OBJECTS(false));
++		}
 +		if(!ws || !ws->m_OBJECTS) continue;
 +		auto objects = static_cast<XLS::OBJECTS*>(ws->m_OBJECTS.get());
 +		if(!objects->m_clcSheet) objects->m_clcSheet = boost::shared_ptr<ClcXls::Sheet>(new ClcXls::Sheet);
 +		std::vector<ClcXls::Shape> list = static_cast<ClcXls::Sheet*>(objects->m_clcSheet.get())->shapes;
++		list.insert(list.begin(), arrows.begin(), arrows.end());
 +		size_t notes = (std::min)(ws->m_arNote.size(), objects->m_arrObject.size() / 2);
 +		for(size_t i = 0; i < notes; ++i)
 +		{
@@ -2298,7 +2886,13 @@ index b93cc50a..dd6d8d6f 100644
  	PrepareToWrite();
  	if(NULL == m_pWorkbook ||  m_arWorksheets.empty ())
  		return false;
-@@ -236,12 +403,26 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+@@ -231,17 +451,32 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+ 				}
+ 		}
+ 	}
++	clcFilterNames(m_pWorkbook, m_arWorksheets);
+ 	workbookStream->m_GlobalsSubstream = m_pWorkbook->toXLS();
+ 	auto CastedGlobalsStram = static_cast<XLS::GlobalsSubstream*>(workbookStream->m_GlobalsSubstream.get());
  	CastedGlobalsStram->global_info_ = writer.globalInfoPtr;
  
  	auto themesPtr = m_pWorkbook->Find(OOX::FileTypes::Theme);
@@ -2325,7 +2919,7 @@ index b93cc50a..dd6d8d6f 100644
  	for(auto i : m_arWorksheets)
  		workbookStream->m_arWorksheetSubstream.push_back(i->toXLS(workbookStream->m_GlobalsSubstream));
  	CastedGlobalsStram->m_arSUPBOOK.push_back(m_pWorkbook->WriteXtiRefsXLS());
-@@ -258,6 +439,7 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+@@ -258,6 +493,7 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
  
  	if(m_pStyles != nullptr)
  		m_pStyles->toXLS(workbookStream->m_GlobalsSubstream);
