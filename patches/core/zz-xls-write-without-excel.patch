@@ -2273,7 +2273,7 @@ index a7148630..0c478a79 100644
  		void CStyles::SetBordersXLS(XLS::BaseObjectPtr XFSPtr, XLS::BaseObjectPtr workbookPtr)
  		{
 diff --git a/OOXML/XlsxFormat/Table/Autofilter.cpp b/OOXML/XlsxFormat/Table/Autofilter.cpp
-index dd696bf4..2468e4e0 100644
+index dd696bf4..caecea9e 100644
 --- a/OOXML/XlsxFormat/Table/Autofilter.cpp
 +++ b/OOXML/XlsxFormat/Table/Autofilter.cpp
 @@ -68,6 +68,7 @@
@@ -2284,7 +2284,7 @@ index dd696bf4..2468e4e0 100644
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_records/AutoFilter12.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/DXFN12.h"
  #include "../../../MsBinaryFile/XlsFile/Format/Logic/Biff_structures/AF12Criteria.h"
-@@ -1876,25 +1877,81 @@ namespace OOX
+@@ -1876,25 +1877,83 @@ namespace OOX
  			void CAutofilter::toXLS(XLS::BaseObjectPtr autoFilterPtr)
  			{
  				auto castedPtr = static_cast<XLS::SORTANDFILTER*>(autoFilterPtr.get());
@@ -2360,6 +2360,8 @@ index dd696bf4..2468e4e0 100644
 +						filterUnion->m_arFilters.push_back(ClcXls::raw(0x9E, ClcXls::autoFilter(col, crit, both)));
 +					else
 +					{
++						// Excel shows the filter as active only with an empty old-style record in front
++						filterUnion->m_arFilters.push_back(ClcXls::raw(0x9E, ClcXls::autoFilter(col, std::vector<ClcXls::Criterion>(), true)));
 +						auto rec = i->toXLS();
 +						auto af = static_cast<XLS::AutoFilter12*>(rec.get());
 +						af->frtRefHeader.grbitFrt.fFrtRef = true;
@@ -3071,7 +3073,7 @@ index 46ce092e..3a80131a 100644
  			{
  				if(m_oPane->m_oState.IsInit())
 diff --git a/OOXML/XlsxFormat/Xlsx.cpp b/OOXML/XlsxFormat/Xlsx.cpp
-index b93cc50a..a0724296 100644
+index b93cc50a..f7dec44f 100644
 --- a/OOXML/XlsxFormat/Xlsx.cpp
 +++ b/OOXML/XlsxFormat/Xlsx.cpp
 @@ -68,6 +68,21 @@
@@ -3310,10 +3312,24 @@ index b93cc50a..a0724296 100644
  	PrepareToWrite();
  	if(NULL == m_pWorkbook ||  m_arWorksheets.empty ())
  		return false;
-@@ -231,17 +451,32 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+@@ -231,17 +451,46 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
  				}
  		}
  	}
++	// clocell: old dialog and macro sheets are not read; an empty sheet keeps their place, or every later name points to the wrong sheet
++	if(m_pWorkbook->m_oSheets.IsInit() && !m_mapWorksheets.empty() && m_arWorksheets.size() < m_pWorkbook->m_oSheets->m_arrItems.size())
++	{
++		std::vector<CWorksheet*> all;
++		for(auto s : m_pWorkbook->m_oSheets->m_arrItems)
++		{
++			auto it = s->m_oRid.IsInit() ? m_mapWorksheets.find(s->m_oRid->GetValue()) : m_mapWorksheets.end();
++			if(it != m_mapWorksheets.end() && it->second) { all.push_back(it->second); continue; }
++			auto empty = new CWorksheet(this);
++			empty->m_oSheetData.Init();
++			all.push_back(empty);
++		}
++		m_arWorksheets = all;
++	}
 +	clcFilterNames(m_pWorkbook, m_arWorksheets);
  	workbookStream->m_GlobalsSubstream = m_pWorkbook->toXLS();
  	auto CastedGlobalsStram = static_cast<XLS::GlobalsSubstream*>(workbookStream->m_GlobalsSubstream.get());
@@ -3343,7 +3359,7 @@ index b93cc50a..a0724296 100644
  	for(auto i : m_arWorksheets)
  		workbookStream->m_arWorksheetSubstream.push_back(i->toXLS(workbookStream->m_GlobalsSubstream));
  	CastedGlobalsStram->m_arSUPBOOK.push_back(m_pWorkbook->WriteXtiRefsXLS());
-@@ -258,6 +493,7 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
+@@ -258,6 +507,7 @@ bool OOX::Spreadsheet::CXlsx::WriteXLS(const CPath& oFilePath)
  
  	if(m_pStyles != nullptr)
  		m_pStyles->toXLS(workbookStream->m_GlobalsSubstream);
